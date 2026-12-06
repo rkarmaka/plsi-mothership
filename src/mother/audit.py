@@ -1,7 +1,9 @@
 """The append-only access log `audit/audit.jsonl`: one {at, actor, action, target} per CLI read or write. The actor is
 env MOTHER_ACTOR (the steward or bot running the command), else "mother". Targets are receipts, ids and versions,
 never a contributor pseudonym. Only a name in env MOTHER_STEWARDS decides on a finding, a research note or a registry
-update."""
+update, or registers or approves a Gazette project (`mother project publish|gazette`: `--by`, else MOTHER_ACTOR when it
+is set, never the default "mother"). The check compares a stated name with that list: a record of who decided, not an
+authenticated identity."""
 
 from __future__ import annotations
 

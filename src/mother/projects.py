@@ -13,6 +13,7 @@ invitee list."""
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from mother import audit, clock, gate, mail, research
@@ -101,9 +102,20 @@ def _credit(notes: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
     return next((note["credit"] for _, note in reversed(notes) if isinstance(note.get("credit"), dict)), {})
 
 
-def create_project(store: Store, receipt: str) -> dict[str, Any]:
+def _steward(by: str | None) -> str:
+    """The steward a publication step names, checked by the existing rule (`audit.require_steward`: NOT_A_STEWARD, or
+    STEWARDS_NOT_CONFIGURED when MOTHER_STEWARDS is empty). An explicit `--by` is checked as given, empty or not, and
+    never replaced; without it, the MOTHER_ACTOR actually set, never the audit log's implicit default "mother". A
+    stated name the registry records, not an authenticated identity: anyone holding the store credentials can name
+    any listed steward."""
+    return audit.require_steward(os.environ.get("MOTHER_ACTOR", "") if by is None else by)
+
+
+def create_project(store: Store, receipt: str, by: str | None = None) -> dict[str, Any]:
     """Open the WORKSPACE stage of an ACCEPTED note's project: make the stable, invite-only folder and register it.
-    Nothing is public-shared here — the workspace is private; `mother project gazette` later takes it public."""
+    Nothing is public-shared here — the workspace is private; `mother project gazette` later takes it public. After the
+    state checks and before anything is written, the steward named (`_steward`) is checked and kept as
+    `published_by`."""
     at = research.folder(store, receipt)
     if not at.startswith(ACCEPTED):
         raise Refused("only an accepted research note's project can be published", code="NOT_ACCEPTED",
@@ -115,23 +127,26 @@ def create_project(store: Store, receipt: str) -> dict[str, Any]:
     project_id, index = project["id"], _load(store)
     if project_id in index:
         raise Refused("the project is already published", code="ALREADY_PUBLISHED", hint="mother project status --id <id>")
+    steward = _steward(by)
     folder = _folder(project_id)
     store.write(f"{folder}/.keep", "")  # make the stable working folder without public-sharing it (no store.link)
     entry = {"project_id": project_id, "title": project["title"], "owner_id": at.split("/")[2],
              "owner_address": read_json(store, f"{at}/sender.json")["address"], "folder_id": folder,
-             "publication_url": None, "status": ProjectStatus.WORKSPACE.value, "created": clock.stamp(), "invitees": []}
+             "publication_url": None, "status": ProjectStatus.WORKSPACE.value, "created": clock.stamp(), "invitees": [],
+             "published_by": steward}
     index[project_id] = entry
     _save(store, index)
     audit.record(store, "project_publish", project_id)
     return _summary(entry)
 
 
-def go_gazette(store: Store, project_id: str) -> dict[str, Any]:
+def go_gazette(store: Store, project_id: str, by: str | None = None) -> dict[str, Any]:
     """The GAZETTE stage: a steward approves and takes the project public. Only projects/<id>/publication/ is ever
     public-shared (never the working dir); the MeSH tags of the owner's accepted notes are aggregated and the status
     becomes gazette, with the owner's name when their credit gave one. Only notes from the registered owner_address
     count (`_accepted`). Refused if the team has not created the publication/ subfolder yet (NO_PUBLICATION), or the
-    owner's newest credit is not publish: true (NO_CONSENT)."""
+    owner's newest credit is not publish: true (NO_CONSENT). Then, before anything is shared or written, the steward
+    named (`_steward`) is checked and kept as `approved_by`, replaced at each approval and kept on withdrawal."""
     owner_address = _entry(store, project_id).get("owner_address")
     publication = _publication(project_id)
     if not store.exists(publication):
@@ -142,11 +157,13 @@ def go_gazette(store: Store, project_id: str) -> dict[str, Any]:
     if credit.get("publish") is not True:
         raise Refused("the contributor has not agreed to show this project in the Gazette", code="NO_CONSENT",
                       hint="the contributor sends a new note of the project with credit {\"publish\": true}; accept it, then run this again")
+    steward = _steward(by)
     index = _load(store)
     entry = index[project_id]
     entry["publication_url"] = store.link(publication)  # ONLY the publication subfolder is public-shared
     entry["tags"] = _accepted_tags(notes)
     entry["contributor"] = credit.get("contributor")  # the name the contributor chose to show; None shows no name
+    entry["approved_by"] = steward
     entry["status"] = ProjectStatus.GAZETTE.value
     _save(store, index)
     audit.record(store, "project_gazette", project_id)

@@ -379,6 +379,14 @@ that keeps irresponsible research off the Mothership. There is no anonymous rese
   When the contributor withdraws their yes, `mother project withdraw --id <id>` ends the public share of
   `publication/`, drops the link, tags and name, and returns the project to `workspace` (`NOT_PUBLIC` if it is not in
   the gazette); the next `mother publish gazette` and `mother publish projects` remove it from the public pages.
+  `mother project publish` and `mother project gazette` name a steward: `--by <steward>`, else the caller's
+  `MOTHER_ACTOR` when it is set and not empty (never the audit log's default `mother`); an explicit `--by` is never
+  replaced. The name must be one of `MOTHER_STEWARDS` (`NOT_A_STEWARD`, or `STEWARDS_NOT_CONFIGURED` when the list is
+  empty), checked after the command's own refusals and before anything is written or shared. The registry keeps it as
+  `published_by` (at registration) and `approved_by` (the latest approval, kept on withdrawal), never in a public table
+  or `project list|status`. It is a name the caller states, not an authenticated identity: anyone holding the store
+  credentials can name any listed steward. `mother project withdraw` takes no steward name and runs without
+  `MOTHER_STEWARDS`.
 - **Intake** (`mother research intake --eml <file> [--attachment <file>] [--bundle <file>]`): the bot saves the raw
   email as received (and its `.json` and `.zip` attachments, when the saved email does not hold them); code parses the `From`
   address (exactly one `From` header without parse defects, holding one ASCII addr-spec whose domain is a host name
