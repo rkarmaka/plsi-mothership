@@ -136,10 +136,20 @@ Create these routines, then say "Mothership setup complete".
   steward runs `mother publish gazette` and `mother publish projects` from their own terminal: tell that steward. The
   entry comes back every day while the project stays listed.
 - **Research on arrival:** an email trigger on your `+research` address only (no `from:` filter: any sender may
-  submit). Skill `research`, steps 1-3 for that email alone; a refused or repeated email ends after step 1. Nobody
-  answers in the run: send the steward alert (§5) before it ends, so the note is not left waiting unseen.
-- **Daily research:** skill `research`, all steps. Anything still waiting for a person, or an outcome email still
-  unsent: the steward alert (§5). Nothing received, waiting or decided: the run ends quietly.
+  submit). Skill `research`, steps 1-3 for that email alone, taken in with `mother research inbox`; a refused or
+  repeated email, and any email `project invite` took (a project owner's invite or revoke), ends after step 1. Nobody
+  answers in the run: send the steward alert (§5) before it ends, so the note is not left waiting unseen (none for an
+  email `project invite` took).
+- **Daily research:** skill `research`, all steps, the day's emails taken in again with `mother research intake`
+  (never `inbox`): it recovers research notes only and never applies a project owner's invite or revoke again.
+  Anything still waiting for a person, or an outcome email still unsent: the steward alert (§5). Nothing received,
+  waiting or decided: the run ends quietly.
+  A project-access email is applied only by its arrival run, and nothing confirms it was applied, or applied once: no
+  answer goes to the owner yet, and PLSI recording the email as sent proves nothing. One the arrival run missed or
+  that failed stays unapplied: a missed invite leaves the person without access; a missed revoke leaves them Drive
+  writer access the owner wanted removed. Never re-run one on your own. Before a steward has you apply one with
+  `mother project invite --eml <file>`, they establish who should have access now and whether a later invite or
+  revoke from the owner supersedes it.
 - **Feedback on arrival:** an email trigger on your `+feedback` address only (no `from:` filter). Skill `feedback`,
   step 1 for that email alone.
 - **Weekly steward report:** skill `steward`, sent to the stewards.

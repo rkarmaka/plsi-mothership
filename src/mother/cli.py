@@ -13,8 +13,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from mother import (audit, catalog, dashboard, feedback, fetch, findings, index, intake, notes, professional, projects,
-                    publish, release, report, research)
+from mother import (audit, catalog, dashboard, feedback, fetch, findings, index, intake, mail, notes, professional,
+                    projects, publish, release, report, research)
 from mother.errors import MotherError, UsageError
 from mother.store import Store, open_store
 from mother.vocab import Decision, Publication, Role, Verdict
@@ -138,6 +138,21 @@ STEWARD_NAMED = ("the steward who decided, one of MOTHER_STEWARDS (left out: MOT
                  "name the registry records, not an authenticated identity")
 
 
+def _inbox(a: argparse.Namespace) -> str:
+    """The command one +research email runs as: `project invite` when its subject starts with projects.SUBJECT, read
+    as mail.read reads it, else `research intake`, which takes or refuses everything else as before. The subject only
+    picks the command (it authorizes nothing): that command reads the email again and does all of its checks, and
+    its refusal is final, never retried as the other."""
+    try:
+        raw = Path(a.eml).read_bytes()
+    except OSError:
+        return "research intake"  # which refuses the unreadable --eml, as before
+    return "project invite" if mail.subject(raw).startswith(projects.SUBJECT) else "research intake"
+
+
+ROUTED = {"research inbox": _inbox}  # runs as, and answers and is audited as, the existing command it picks
+
+
 def _add(parser: argparse.ArgumentParser, *flags: str) -> argparse.ArgumentParser:
     for flag in flags:
         parser.add_argument(f"--{flag}", **FLAGS[flag])
@@ -177,6 +192,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = _add(rs.add_parser("intake", help="gate and store the research note of one email (WIRE §7)"), "eml")
     p.add_argument("--attachment", help="the email's .json attachment, when the .eml does not hold it")
     p.add_argument("--bundle", help="the email's .zip attachment, when the .eml does not hold it")
+    p = _add(rs.add_parser("inbox", help="one email to the +research address, run as project invite when its subject "
+                                       "is a project-access email's, else as research intake"), "eml")
+    p.add_argument("--attachment", help="as for research intake; refused for a project-access email")
+    p.add_argument("--bundle", help="as for research intake; refused for a project-access email")
     rs.add_parser("list").add_argument("--project", help="only the notes of this project id")
     _add(rs.add_parser("show"), "receipt").add_argument("--file", help="one stored file of the note")
     _add(rs.add_parser("review"), "receipt", "verdict", "notes-file")
@@ -246,13 +265,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (AttributeError, ValueError, OSError):
         pass
     argv = list(sys.argv[1:] if argv is None else argv)
-    words = {w for c in COMMANDS for w in c.split()}  # never echo an unknown argument as the command
+    words = {w for c in (*COMMANDS, *ROUTED) for w in c.split()}  # never echo an unknown argument as the command
     command, store = " ".join(a for a in argv[:2] if a in words), None
     try:
         ns = build_parser().parse_args(argv)
         command = " ".join(x for x in (ns.cmd, getattr(ns, "sub", None)) if x)
+        routed = command in ROUTED
+        command = ROUTED[command](ns) if routed else command
         run, after = COMMANDS[command]
         store = open_store()
+        if routed and command == "project invite" and (ns.attachment is not None or ns.bundle is not None):
+            raise UsageError("a project-access email takes no --attachment or --bundle: project invite reads the "
+                             "email alone")  # refused, never dropped: saved files are research intake's
         envelope, code = _envelope(command, run(store, ns), after), 0
         if command in CHANGES:
             dashboard.refresh_after(store)

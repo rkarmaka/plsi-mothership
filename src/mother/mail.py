@@ -57,6 +57,18 @@ def _parse(raw: bytes, code: str) -> EmailMessage:
         raise Refused("the email cannot be read", code=code) from None
 
 
+def _subject(msg: EmailMessage) -> str:
+    return str(msg["subject"] or "").strip()  # a folded subject can start with white space
+
+
+def subject(raw: bytes) -> str:
+    """The subject of a raw email exactly as read() compares it with a prefix; "" when it cannot be read."""
+    try:
+        return _subject(_parse(raw, "NO_SUBJECT"))
+    except (Refused, *READ_ERRORS):
+        return ""
+
+
 def _content(part: EmailMessage) -> str:
     data = part.get_content()
     return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
@@ -69,7 +81,7 @@ def read(raw: bytes, prefix: str, missing: str, attachment: bytes | None = None)
     msg = _parse(raw, missing)
     address = _sender(msg)
     try:
-        subject = str(msg["subject"] or "").strip()  # a folded subject can start with white space
+        subject = _subject(msg)
         body = msg.get_body(preferencelist=("plain",))
         text = body.get_content() if body is not None else ""
     except READ_ERRORS:

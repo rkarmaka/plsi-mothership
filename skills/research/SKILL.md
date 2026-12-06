@@ -18,12 +18,18 @@ sender's address; a research note through the relay is refused there.
      unchanged to `<work>/research/<random>.json` and add `--attachment <that file>`; the same for its one `.zip`
      (`<work>/research/<random>.zip`, `--bundle <that file>`), saved unopened. Never copy the From address, the
      subject or the note onto a command line: the code parses them.
-   - Run:
+   - Run, on arrival (a wake for one email), the command that picks the handler by the subject:
 
      ```bash
-     mother research intake --eml <work>/research/<random>.eml [--attachment <file>.json] [--bundle <file>.zip]
+     mother research inbox --eml <work>/research/<random>.eml [--attachment <file>.json] [--bundle <file>.zip]
      ```
 
+     In the daily run, never `inbox`: `mother research intake` with the same arguments, which takes research notes
+     only, so a project owner's invite or revoke is never applied again there.
+   - `command` in the answer names the handler that took the email. `project invite` (a project owner's invite or
+     revoke, applied or refused): not research. No reply (answers to these are not sent yet, and silence tells no
+     one the change was made), no review, no receipt, no steward alert; never copy `invited`, `revoked` or `reply_to`
+     into a message, report or file. Delete the work files; the email ends here. `research intake`: as below.
    - Reply to `data.reply_to` (persona, Email senders): `data.repeat` -> no reply, the sender has its receipt
      already; `ok: true` -> the receipt and "a steward decides within a few days"; `GATE_FAILED` -> the violations as
      `path` and `rule`, never the values, and when its hint says the note was made by an older PLSI, first: "This note
@@ -32,8 +38,9 @@ sender's address; a research note through the relay is refused there.
      release asks this; a patch release never does); `TOO_MANY_PENDING` -> new notes are taken once earlier ones are decided;
      `NO_BUNDLE`, `BAD_BUNDLE`, `HASH_MISMATCH` -> the files must come as one zip holding exactly the note's files,
      unchanged; `NO_RESEARCH_NOTE` -> the email holds no PLSI research note (the PLSI subject and one plsi block, sent
-     by PLSI); `BAD_SENDER` -> no reply (there is no single sender to reply to). Delete the work files whatever the
-     outcome.
+     by PLSI), on arrival only: in the daily run no reply, since the arrival run answered it and a project-access
+     email is never answered as a research note; `BAD_SENDER` -> no reply (there is no single sender to reply to).
+     Delete the work files whatever the outcome.
    - `data.dmarc` (WIRE §7) says whether the sender's domain vouched for the From address: `pass`; `fail`, so the
      address may be forged; `none`, so it is unverified. It never refuses a note. Give it to the stewards with the
      note; never treat a `fail` or `none` sender as the person the address names without a check outside this email.
