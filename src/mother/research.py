@@ -17,9 +17,9 @@ from collections import defaultdict
 from typing import Any
 
 from mother import audit, bundle, clock, flags, gate, mail
-from mother.errors import GateFailed, NotFound, Refused
+from mother.errors import GateFailed, NotFound, Refused, violation
 from mother.store import Store, append_jsonl, new_receipt, read_json, read_jsonl, write_json
-from mother.vocab import DECIDED, Decision, NoteStatus, ResearchEntry, Sender, Verdict
+from mother.vocab import DECIDED, Decision, Kind, NoteStatus, ResearchEntry, Sender, Verdict
 
 LOG = "research/log.jsonl"
 MAX_PENDING = 5  # notes one sender may have waiting for a decision
@@ -174,6 +174,8 @@ def intake(store: Store, raw: bytes, attachment: bytes | None = None, zipped: by
     except GateFailed as exc:
         exc.hint = _outdated(text) or exc.hint
         raise
+    if doc["kind"] != Kind.RESEARCH_NOTE:  # an email may also carry feedback or a project invite (gate SENDERS)
+        raise GateFailed([violation("kind", "not_research_note")])
     log, folders, text = _log(read_jsonl(store, LOG)), _folders(store), gate.canonical(doc)
     mine = [r for r, at in folders.items() if _signer(store, at).get("address") == address]
     if rid := next((r for r in mine if store.read(f"{folders[r]}/note.json") == text), None):
