@@ -1,19 +1,22 @@
 """`mother steward report`: what happened over the last N days, in counts only: intake by kind, deletions, refusals
 (from the audit log), contributors by status, registry updates and research notes waiting for a decision, and
-findings by status."""
+findings by status. Whatever the window, it also lists `gazette_withdrawals_due`: the Gazette listings whose owner's
+newest accepted note answers publish: false (project id and when that note was received; no address, no note)."""
 
 from __future__ import annotations
 
 from collections import Counter
 from typing import Any
 
-from mother import audit, clock, findings, index, notes, research
+from mother import audit, clock, findings, index, notes, projects, research
 from mother.intake import DELETIONS
 from mother.store import Store, read_json
 
 
 def report(store: Store, days: int = 7) -> dict[str, Any]:
-    out = counts(store, days)
+    """The counts plus `gazette_withdrawals_due` (projects.withdrawals_due), which only the report reads: the
+    dashboard (`counts`) never runs it. It detects, and withdraws nothing."""
+    out = {**counts(store, days), "gazette_withdrawals_due": projects.withdrawals_due(store)}
     audit.record(store, "steward_report", f"{days}d")
     return out
 

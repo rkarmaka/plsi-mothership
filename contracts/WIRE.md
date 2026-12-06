@@ -379,6 +379,11 @@ that keeps irresponsible research off the Mothership. There is no anonymous rese
   When the contributor withdraws their yes, `mother project withdraw --id <id>` ends the public share of
   `publication/`, drops the link, tags and name, and returns the project to `workspace` (`NOT_PUBLIC` if it is not in
   the gazette); the next `mother publish gazette` and `mother publish projects` remove it from the public pages.
+  Nothing withdraws on its own. `mother steward report` lists in `gazette_withdrawals_due` ({`project_id`, `since`})
+  each gazette-stage project whose owner's newest accepted credit (the selection above) answers `publish: false`, for
+  as long as it stays listed; `since` is that note's recorded `received_at`. On such a project `mother project
+  gazette` still refuses `NO_CONSENT`, with a hint to withdraw. A missing credit is no revocation. The entry is a
+  recorded answer matched by sender address, not a verified request: a steward verifies it before the withdrawal.
   `mother project publish` and `mother project gazette` name a steward: `--by <steward>`, else the caller's
   `MOTHER_ACTOR` when it is set and not empty (never the audit log's default `mother`); an explicit `--by` is never
   replaced. The name must be one of `MOTHER_STEWARDS` (`NOT_A_STEWARD`, or `STEWARDS_NOT_CONFIGURED` when the list is

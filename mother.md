@@ -124,9 +124,17 @@ Create these routines, then say "Mothership setup complete".
 
 - **Daily intake check:** `mother steward report --days 1`. Tell the stewards only when something needs them:
   refusals rising, a deletion, registry updates waiting (`registry`), findings waiting for review (`findings`),
-  outcome emails still unsent (`mother research unreplied`); then send the same as a steward alert (§5). Every
-  command that changes the store rewrites the Google Sheet "Mothership dashboard"; a `dashboard` refusal in the
-  report: run `mother dashboard` and tell the stewards its error.
+  outcome emails still unsent (`mother research unreplied`), a Gazette listing in `gazette_withdrawals_due` (its
+  `project_id`, and `since`, when its owner's newest accepted note answering `publish: false` was received); then
+  send the same as a steward alert (§5). Every command that changes the store rewrites the Google Sheet "Mothership
+  dashboard"; a `dashboard` refusal in the report: run `mother dashboard` and tell the stewards its error. The report
+  itself refused (an unreadable note or registry stops it): tell the stewards its error code.
+  A `gazette_withdrawals_due` entry only detects a recorded answer, matched by the note's sender address: it is not a
+  verified request, and you never withdraw on it alone. A steward verifies the request (the project's notes: `mother
+  research list --project <project_id>`) and tells you here; only then run `mother project withdraw --id
+  <project_id>`, which ends the public share of its `publication/` folder. The public pages still list it until a
+  steward runs `mother publish gazette` and `mother publish projects` from their own terminal: tell that steward. The
+  entry comes back every day while the project stays listed.
 - **Research on arrival:** an email trigger on your `+research` address only (no `from:` filter: any sender may
   submit). Skill `research`, steps 1-3 for that email alone; a refused or repeated email ends after step 1. Nobody
   answers in the run: send the steward alert (§5) before it ends, so the note is not left waiting unseen.

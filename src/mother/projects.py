@@ -26,6 +26,9 @@ INDEX = "projects/index.json"
 ACCEPTED = "research/accepted/"
 SUBJECT = "PLSI project invite:"
 PUBLICATION = "publication"  # the subfolder a gazette-stage project public-shares; the working dir never is
+REVOKED = ("still listed, but the owner's newest accepted note answers publish: false, a recorded answer and not a "
+           "verified request: once a steward has verified it, mother project withdraw --id <id>, then a steward runs "
+           "mother publish gazette and mother publish projects from their own terminal")
 
 
 def _load(store: Store) -> dict[str, dict[str, Any]]:
@@ -96,10 +99,16 @@ def _accepted_tags(notes: list[tuple[str, dict[str, Any]]]) -> list[dict[str, An
     return tags
 
 
+def _credited(notes: list[tuple[str, dict[str, Any]]]) -> tuple[str, dict[str, Any]] | None:
+    """(folder, note) of the newest of the owner's accepted notes that carries a credit object, else None."""
+    return next(((at, note) for at, note in reversed(notes) if isinstance(note.get("credit"), dict)), None)
+
+
 def _credit(notes: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
     """The owner's own answer for the Gazette: the `credit` of the newest of their accepted notes that carries one, so
     a later note changes it; none says no."""
-    return next((note["credit"] for _, note in reversed(notes) if isinstance(note.get("credit"), dict)), {})
+    found = _credited(notes)
+    return found[1]["credit"] if found else {}
 
 
 def _steward(by: str | None) -> str:
@@ -145,18 +154,21 @@ def go_gazette(store: Store, project_id: str, by: str | None = None) -> dict[str
     public-shared (never the working dir); the MeSH tags of the owner's accepted notes are aggregated and the status
     becomes gazette, with the owner's name when their credit gave one. Only notes from the registered owner_address
     count (`_accepted`). Refused if the team has not created the publication/ subfolder yet (NO_PUBLICATION), or the
-    owner's newest credit is not publish: true (NO_CONSENT). Then, before anything is shared or written, the steward
-    named (`_steward`) is checked and kept as `approved_by`, replaced at each approval and kept on withdrawal."""
-    owner_address = _entry(store, project_id).get("owner_address")
+    owner's newest credit is not publish: true (NO_CONSENT; a listed project's owner no gets the REVOKED hint and is
+    not withdrawn here). Then, before anything is shared or written, the steward named (`_steward`) is checked and
+    kept as `approved_by`, replaced at each approval and kept on withdrawal."""
+    row = _entry(store, project_id)
     publication = _publication(project_id)
     if not store.exists(publication):
         raise Refused("the project has no publication/ subfolder to present yet", code="NO_PUBLICATION",
                       hint="the team adds projects/<id>/publication/ with what to show, then run this again")
-    notes = _accepted(store, project_id, owner_address)
+    notes = _accepted(store, project_id, row.get("owner_address"))
     credit = _credit(notes)
     if credit.get("publish") is not True:
+        revoked = row["status"] == ProjectStatus.GAZETTE and credit.get("publish") is False
         raise Refused("the contributor has not agreed to show this project in the Gazette", code="NO_CONSENT",
-                      hint="the contributor sends a new note of the project with credit {\"publish\": true}; accept it, then run this again")
+                      hint=REVOKED if revoked else "the contributor sends a new note of the project with credit "
+                                                   "{\"publish\": true}; accept it, then run this again")
     steward = _steward(by)
     index = _load(store)
     entry = index[project_id]
@@ -184,6 +196,20 @@ def withdraw(store: Store, project_id: str) -> dict[str, Any]:
     _save(store, index)
     audit.record(store, "project_withdraw", project_id)
     return _summary(entry)
+
+
+def withdrawals_due(store: Store) -> list[dict[str, Any]]:
+    """{project_id, since} of each gazette-stage project whose owner's newest accepted credit (go_gazette's selection)
+    answers publish: false; `since` is that note's recorded received_at. Read-only: nothing is written, shared or
+    withdrawn. A recorded answer matched by sender address, not a verified request. No credit, or a `publish` that is
+    not false, is no revocation; an unreadable note, sender.json or registry stops the caller, never read as one."""
+    due = []
+    for row in _gazette_rows(store):
+        found = _credited(_accepted(store, row["project_id"], row.get("owner_address")))
+        if found and found[1]["credit"].get("publish") is False:
+            due.append({"project_id": row["project_id"],
+                        "since": read_json(store, f"{found[0]}/sender.json").get("received_at")})
+    return due
 
 
 def _owned(store: Store, project_id: str, sender_address: str, dmarc: str) -> dict[str, Any]:
