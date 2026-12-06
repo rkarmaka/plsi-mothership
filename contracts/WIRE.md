@@ -369,7 +369,12 @@ that keeps irresponsible research off the Mothership. There is no anonymous rese
   contributor's own yes (`true`) or no (`false`) to showing the project in the public Gazette, and `contributor` the
   name shown beside it there (1-300 characters with every string rule); otherwise `bad_credit`, and any other key in it
   is `unknown_field`. `mother project gazette` reads the `credit` of the project's newest accepted note that carries
-  one (by `received_at`), so a later note changes the answer; without `publish: true` it refuses (`NO_CONSENT`).
+  one (by `received_at`) among those sent from the project's registered owner address (the sender of the receipt
+  `mother project publish` registered), so a later owner note changes the answer; without `publish: true` it refuses
+  (`NO_CONSENT`). The gazette's MeSH tags come from the owner's accepted notes of the project. A note of the project
+  from another address is stored, listed and decided as any note, but sets no credit, consent or tags. The owner is
+  matched by sender address alone (case-insensitive, DMARC not required): interim containment, not authenticated
+  ownership, so a note with a forged From address is not caught.
   The gazette row shows `contributor`, or `null` for no name; the researcher table never does.
   When the contributor withdraws their yes, `mother project withdraw --id <id>` ends the public share of
   `publication/`, drops the link, tags and name, and returns the project to `workspace` (`NOT_PUBLIC` if it is not in
