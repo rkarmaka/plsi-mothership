@@ -103,9 +103,9 @@ COMMANDS: dict[str, tuple[Callable[[Store, argparse.Namespace], Any], str]] = { 
     "feedback digest": (lambda s, a: feedback.digest(s, a.since, a.save),
                         "summarize for the stewards without addresses, send it, then --save the text"),
     "publish": (lambda s, a: publish.publish(s, a.what, a.version), ""),
-    "project publish": (lambda s, a: projects.create_project(s, a.receipt),
+    "project publish": (lambda s, a: projects.create_project(s, a.receipt, a.by),
                         "the invite-only workspace is made; the team collaborates, then a steward runs mother project gazette"),
-    "project gazette": (lambda s, a: projects.go_gazette(s, a.id),
+    "project gazette": (lambda s, a: projects.go_gazette(s, a.id, a.by),
                         "a steward runs mother publish gazette (and mother publish projects) to put it on the public gazette"),
     "project withdraw": (lambda s, a: projects.withdraw(s, a.id),
                          "run mother publish gazette and mother publish projects so the public pages drop it too"),
@@ -134,6 +134,8 @@ FLAGS: dict[str, dict[str, Any]] = {  # flags several commands share
     "eml": {"required": True, "help": "the raw email as received (.eml)"},
     "min-cell": {"type": int, "default": release.MIN_CELL},
 }
+STEWARD_NAMED = ("the steward who decided, one of MOTHER_STEWARDS (left out: MOTHER_ACTOR, when it is set); a stated "
+                 "name the registry records, not an authenticated identity")
 
 
 def _add(parser: argparse.ArgumentParser, *flags: str) -> argparse.ArgumentParser:
@@ -195,9 +197,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", help="the digest text the Mother wrote, stored as research/digests/<date>.md")
 
     pr = _group(sub, "project")
-    _add(pr.add_parser("publish", help="publish an accepted note's project into a stable shareable folder (WIRE §7)"), "receipt")
+    _add(pr.add_parser("publish", help="publish an accepted note's project into a stable shareable folder (WIRE §7)"),
+         "receipt").add_argument("--by", help=STEWARD_NAMED)
     _add(pr.add_parser("gazette", help="approve a workspace project and take its publication/ subfolder to the public "
-                                       "gazette (WIRE §7)"), "id")
+                                       "gazette (WIRE §7)"), "id").add_argument("--by", help=STEWARD_NAMED)
     _add(pr.add_parser("withdraw", help="take a gazette project back to private: end its public share and unlist it, "
                                         "when its contributor withdraws their yes"), "id")
     _add(pr.add_parser("invite", help="an owner's project-access email (invite or revoke): grant or remove the named "
