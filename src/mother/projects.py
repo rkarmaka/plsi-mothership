@@ -58,16 +58,26 @@ def _summary(entry: dict[str, Any]) -> dict[str, Any]:
             "link": entry.get("publication_url")}
 
 
-def _accepted(store: Store, project_id: str) -> list[tuple[str, dict[str, Any]]]:
-    """(folder, note) of every accepted research note of this project, oldest received first."""
-    found = []
+def _address(value: Any) -> str:
+    """An address as the owner checks compare it, stripped and lowercased; "" for anything that is not text."""
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _accepted(store: Store, project_id: str, owner_address: Any) -> list[tuple[str, dict[str, Any]]]:
+    """(folder, note) of every accepted research note of this project sent from its registered owner_address, oldest
+    received first; a note or a registry row without an address matches nothing, and another sender's note naming the
+    project is left out. Interim containment, not authenticated ownership: the address is the note's From, so a
+    forged From is not caught."""
+    owner, found = _address(owner_address), []
     for path in store.list(ACCEPTED):
         if not path.endswith("/note.json"):
             continue
         note = json.loads(store.read(path))
         if (note.get("project") or {}).get("id") == project_id:
             at = path.removesuffix("/note.json")
-            found.append((read_json(store, f"{at}/sender.json", {}).get("received_at") or "", at, note))
+            sender = read_json(store, f"{at}/sender.json", {})
+            if owner and _address(sender.get("address")) == owner:
+                found.append((sender.get("received_at") or "", at, note))
     return [(at, note) for _, at, note in sorted(found, key=lambda f: (f[0], f[1]))]
 
 
@@ -86,8 +96,8 @@ def _accepted_tags(notes: list[tuple[str, dict[str, Any]]]) -> list[dict[str, An
 
 
 def _credit(notes: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
-    """The contributor's own answer for the Gazette: the `credit` of the newest accepted note that carries one, so a
-    later note changes it; none says no."""
+    """The owner's own answer for the Gazette: the `credit` of the newest of their accepted notes that carries one, so
+    a later note changes it; none says no."""
     return next((note["credit"] for _, note in reversed(notes) if isinstance(note.get("credit"), dict)), {})
 
 
@@ -118,15 +128,16 @@ def create_project(store: Store, receipt: str) -> dict[str, Any]:
 
 def go_gazette(store: Store, project_id: str) -> dict[str, Any]:
     """The GAZETTE stage: a steward approves and takes the project public. Only projects/<id>/publication/ is ever
-    public-shared (never the working dir); the MeSH tags of the accepted note are aggregated and the status becomes
-    gazette, with the contributor's name when their credit gave one. Refused if the team has not created the publication/
-    subfolder yet (NO_PUBLICATION), or the newest accepted note's credit is not publish: true (NO_CONSENT)."""
-    _entry(store, project_id)
+    public-shared (never the working dir); the MeSH tags of the owner's accepted notes are aggregated and the status
+    becomes gazette, with the owner's name when their credit gave one. Only notes from the registered owner_address
+    count (`_accepted`). Refused if the team has not created the publication/ subfolder yet (NO_PUBLICATION), or the
+    owner's newest credit is not publish: true (NO_CONSENT)."""
+    owner_address = _entry(store, project_id).get("owner_address")
     publication = _publication(project_id)
     if not store.exists(publication):
         raise Refused("the project has no publication/ subfolder to present yet", code="NO_PUBLICATION",
                       hint="the team adds projects/<id>/publication/ with what to show, then run this again")
-    notes = _accepted(store, project_id)
+    notes = _accepted(store, project_id, owner_address)
     credit = _credit(notes)
     if credit.get("publish") is not True:
         raise Refused("the contributor has not agreed to show this project in the Gazette", code="NO_CONSENT",
