@@ -27,9 +27,40 @@ sender's address; a research note through the relay is refused there.
      In the daily run, never `inbox`: `mother research intake` with the same arguments, which takes research notes
      only, so a project owner's invite or revoke is never applied again there.
    - `command` in the answer names the handler that took the email. `project invite` (a project owner's invite or
-     revoke, applied or refused): not research. No reply (answers to these are not sent yet, and silence tells no
-     one the change was made), no review, no receipt, no steward alert; never copy `invited`, `revoked` or `reply_to`
-     into a message, report or file. Delete the work files; the email ends here. `research intake`: as below.
+     revoke, applied or refused): not research. No review, no receipt, no steward alert, no other `mother` command.
+     The one email it may get is the owner's acknowledgement, and only from an arrival run's `inbox` (never in the
+     daily run, never for a steward's own `mother project invite`), when all of these hold; otherwise no email:
+     - `ok: true`, `command` is `project invite`, `data.reply_to` is an email address, and `data` has exactly one
+       of `invited` (an invite) or `revoked` (a revoke), a non-empty list. Read success from this answer alone:
+       never from the subject, the email, PLSI's sent record, the audit log or a command having run.
+     - The email tool addresses it to `data.reply_to` alone, Cc and Bcc empty, never reply-all; when the tool
+       cannot ensure that, send nothing. Never take a recipient from the From or Reply-To header, the thread, the
+       note or the invitees; never email an invitee.
+
+     The acknowledgement is the text for that list, word for word and nothing added, with N its length ("1
+     requested address" when N is 1). `invited`:
+
+     ```text
+     Your collaborator invitation request was processed successfully for N requested addresses.
+
+     Google Drive accepted the requested writer permission operations. Collaborator notification and effective workspace access have not been verified.
+     ```
+
+     `revoked`:
+
+     ```text
+     Your collaborator removal request was processed successfully for N requested addresses.
+
+     The existing permission-removal operation completed. This does not confirm that all access has been removed. Inherited permissions, group access, separately shared files and existing copies were not verified.
+     ```
+
+     Never a title, project id, link, address, `dmarc`, JSON or plsi block, in the text or the subject. Keep the thread
+     only if the recipient stays exactly `data.reply_to` and the subject stays `PLSI project invite:` (at most a `Re:`
+     before it); otherwise send a new email with the subject `Project access request update`. `ok: false`, whatever the
+     code: no email, and never look for a recipient in the email; `INTERNAL` can come after some or all of the changes
+     were made, so a missing acknowledgement does not show that nothing changed. At most one send: one that fails is not
+     retried, and nothing is run again or recorded for it. Never copy `invited`, `revoked` or `reply_to` into a report
+     or file. Delete the work files; the email ends here. `research intake`: as below.
    - Reply to `data.reply_to` (persona, Email senders): `data.repeat` -> no reply, the sender has its receipt
      already; `ok: true` -> the receipt and "a steward decides within a few days"; `GATE_FAILED` -> the violations as
      `path` and `rule`, never the values, and when its hint says the note was made by an older PLSI, first: "This note

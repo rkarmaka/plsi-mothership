@@ -137,19 +137,26 @@ Create these routines, then say "Mothership setup complete".
   entry comes back every day while the project stays listed.
 - **Research on arrival:** an email trigger on your `+research` address only (no `from:` filter: any sender may
   submit). Skill `research`, steps 1-3 for that email alone, taken in with `mother research inbox`; a refused or
-  repeated email, and any email `project invite` took (a project owner's invite or revoke), ends after step 1. Nobody
+  repeated email, and any email `project invite` took (a project owner's invite or revoke), ends after step 1; for
+  `project invite`, step 1 sends at most the owner's acknowledgement, and only for an eligible `ok: true`. Nobody
   answers in the run: send the steward alert (§5) before it ends, so the note is not left waiting unseen (none for an
   email `project invite` took).
 - **Daily research:** skill `research`, all steps, the day's emails taken in again with `mother research intake`
   (never `inbox`): it recovers research notes only and never applies a project owner's invite or revoke again.
   Anything still waiting for a person, or an outcome email still unsent: the steward alert (§5). Nothing received,
   waiting or decided: the run ends quietly.
-  A project-access email is applied only by its arrival run, and nothing confirms it was applied, or applied once: no
-  answer goes to the owner yet, and PLSI recording the email as sent proves nothing. One the arrival run missed or
-  that failed stays unapplied: a missed invite leaves the person without access; a missed revoke leaves them Drive
-  writer access the owner wanted removed. Never re-run one on your own. Before a steward has you apply one with
-  `mother project invite --eml <file>`, they establish who should have access now and whether a later invite or
-  revoke from the owner supersedes it.
+  A project-access email is applied only by its arrival run, and only that run acknowledges it: to `data.reply_to`
+  alone, at most once, and only for an eligible `ok: true` answer (skill `research`, step 1). None goes from this
+  run or for a steward's own `mother project invite`. An acknowledgement is not a delivery receipt and does not show
+  who can open the folder. A missing one does not show whether anything changed: never say it means the email
+  was refused, never arrived or had no effect. PLSI recording the email as sent proves nothing. Requests can still
+  be missed or fail part way: one the arrival run missed is not applied (a missed invite may leave intended access
+  ungranted; a missed revoke may leave unwanted writer access in place), and an `INTERNAL` one may have been
+  applied in part or in full. Applying an older request again can undo a later one: a stale invite applied after a
+  later revoke can give back access the owner removed. Acknowledgements settle none of this (order, replay,
+  delivery, or Drive and the registry agreeing). Never re-run one on your own. Before a steward has you apply one
+  with `mother project invite --eml <file>`, they establish who should have access now and whether a later invite
+  or revoke from the owner supersedes it.
 - **Feedback on arrival:** an email trigger on your `+feedback` address only (no `from:` filter). Skill `feedback`,
   step 1 for that email alone.
 - **Weekly steward report:** skill `steward`, sent to the stewards.
