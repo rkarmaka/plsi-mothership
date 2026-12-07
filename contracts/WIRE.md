@@ -59,6 +59,7 @@ release sends the same value.
 | `plsi_preregistration` | professional (`findings:submit`) | `professional_id`, `preregistration_id`, `hypothesis`, `release`, `analysis` (§5 spec), `outcome`, `alpha` (number), `direction` ("positive" \| "negative" \| "two_sided"), `parents` [finding ids] |
 | `plsi_finding` | professional (`findings:submit`) | `professional_id`, `finding_id`, `preregistration_id`, `release`, `analysis` (§5 spec, identical to the preregistration's), `result` (§5), `summary` |
 | `plsi_feedback` | email only (§8), never the relay | `role` ("individual" \| "physician" \| "researcher"), `stages` [{`stage`, `minutes`, `measured`}], `frustrations` [{`stage`, `what`, `severity`}], `suggestions` [{`stage`, `what`}] |
+| `plsi_project_invite` | email only (§7, Project access by email), never the relay | `project_id`, `emails` [1-50 addresses]; optional `action` ("invite" \| "revoke"; absent: invite) |
 
 **Consent kinds** are `states`, `life_events`, `scores`: consent kind and package section are one word.
 
@@ -436,6 +437,126 @@ that keeps irresponsible research off the Mothership. There is no anonymous rese
 - **Daily digest** (`mother research digest --date <YYYY-MM-DD>`): that day's received, reviewed and decided notes with
   their claims, grades and decisions, and no addresses; the Mother summarizes it for the stewards and saves the text
   with `--save <file>`.
+
+**Project access by email** (`plsi_project_invite`): the owner of a registered project (`mother project publish`)
+asks the Mother to give collaborators writer access to the project's Drive folder, or to take it away. This describes
+the local, unreleased implementation (PLSI's plsi-block draft, `mother research inbox`, the acknowledgement
+instructions), not a deployed capability: it needs one coordinated release, after isolated checks on the live
+platform, with the installed Mother's routines updated. PLSI as released (0.5.5 on `main`) drafts the body as bare
+JSON, which the Mother refuses (`NO_PROJECT_INVITE`); the corrected draft still carries `plsi_version` `0.5.5`.
+Documenting it changes no wire or application version.
+
+- **Message** (the Mother's gate, §3 with sender `email`; the relay refuses the kind, `kind_not_allowed`): `kind`,
+  `schema_version` 4 and optional `plsi_version` as in §3, and
+  - `project_id` (required): the project's lowercase uuid, as a note's `project.id`, else `bad_project`; exempt from
+    `exact_date` and `id_number`;
+  - `emails` (required): 1-50 entries, else `bad_emails` at `emails`; each an ASCII string matching
+    `[^@\s]+@[^@\s]+\.[^@\s]+` in full (no white space, no display name), else `bad_emails` at `emails[<n>]`. They
+    are exempt from `email`, `url` and `id_number` and held to every other string rule (`exact_date`, `internal_id`,
+    `embedded_data`, `too_long`). A repeated address is neither merged nor refused;
+  - `action` (optional): `invite` or `revoke`, else `bad_action`; absent means `invite`.
+
+  Any other field is `unknown_field` (a forbidden key is also `forbidden_field`). A message of another kind that
+  passes the gate is refused at `kind` (`not_project_invite`). `bad_emails`, `bad_action` and `not_project_invite`
+  are the Mother's only: PLSI does not run its gate on this kind.
+- **Producer** (`plsi mothership project invite|revoke`: a draft the user sends from their own email; PLSI sends
+  nothing): the id must be a lowercase uuid (`BAD_PROJECT`); each address is stripped and must be ASCII and of the
+  same form (`BAD_EMAIL`); a repeat, whatever its case, is dropped, the first spelling kept; 1-50 must remain
+  (`USAGE`). It always writes `action`, and no field beyond the example's. It does not apply the §3 string rules, so
+  an address the Mother's rules refuse (one holding a date form such as `3-mar-85`) is drafted and then refused on
+  arrival (`GATE_FAILED`).
+
+The body PLSI drafts for an invite (synthetic values; the JSON with a one-space indent, no other text, no final
+newline):
+
+````text
+```plsi
+{
+ "kind": "plsi_project_invite",
+ "schema_version": 4,
+ "plsi_version": "0.5.5",
+ "project_id": "11111111-2222-4333-8444-555555555555",
+ "emails": [
+  "helper.a@example.org",
+  "helper.b@example.org"
+ ],
+ "action": "invite"
+}
+```
+````
+
+A revoke is the same email with `"action": "revoke"`: the same kind, address, subject, transport and owner check.
+
+- **Email:** to the Mother's `+research` address (Address above), as a research note. PLSI writes the subject `PLSI
+  project invite:` for both actions, with nothing after it, and the body above. `mother project invite` reads: one
+  `From` holding one bare address, as in Intake above (else `BAD_SENDER`); the subject, stripped (RFC 2047 decoded,
+  folding removed), starting `PLSI project invite:`, case-sensitive; then the message. An email with any `.json`
+  attachment is read from those attachments alone and must have exactly one; its plain-text body is not searched for
+  a block, so a block beside one `.json` attachment is ignored, never compared with it. Only an email without a
+  `.json` attachment is read from its plain-text body, which must hold exactly one plsi block (CRLF read as LF).
+  Anything else is `NO_PROJECT_INVITE`: no message, two `.json` attachments or, without one, two blocks (even
+  identical), bare JSON without the fence, a message only in a `.zip` or only in an HTML body. The Mother therefore
+  does not hold an email to one payload across both forms: existing behaviour and a limitation, not a form to
+  produce. It also accepts, though PLSI never produces them, the message as one `.json` attachment, text around the
+  block, and text after the subject prefix. Image, video and audio parts are counted (`images_ignored`), never read.
+- **Routing:** the arrival routine runs `mother research inbox --eml <file> [--attachment <file>] [--bundle <file>]`
+  for each `+research` email. It reads the subject as above and runs `mother project invite` when it starts `PLSI
+  project invite:`, else `mother research intake` (no subject, a `Re:` or lowercase subject, an unreadable file). It
+  only picks the command and authorizes nothing: the chosen command reads the email again and makes all of its own
+  checks, its answer (`command` names it) and audit entries are its own, and its refusal is final, never retried as
+  the other command. On the project route `--attachment` or `--bundle` is refused (`USAGE`, exit 2) after the subject
+  is read and the store opened, but before the message is read: no permission operation runs and no project or
+  research state changes, and the refusal is audited as `project_invite_refused` with `USAGE`. The direct command
+  refuses them as unknown arguments (`USAGE`). `mother project invite --eml <file>` and `mother research intake` stay
+  direct commands. The daily research run uses `research intake`, never `inbox`;
+  `research intake` refuses a project-access email (`NO_RESEARCH_NOTE`; an invite message under a research subject is
+  `GATE_FAILED` at `kind`, `not_research_note`), so that run never applies a permission operation again, and a
+  request the arrival run missed is not applied at all (`mother.md` §7). That the live routine fires, runs `inbox`
+  and saves the email byte for byte is not verified.
+- **Owner check** (after the message is read and gated): `project_id` must be in the registry `projects/index.json`,
+  else `NOT_FOUND`, checked before the owner, so the code shows any sender whether an id is registered. Then `dmarc`
+  (read as in DMARC above, from the topmost `Authentication-Results`) must be `pass`, and the From address (its
+  addr-spec, lowercased; the display name, `Reply-To`, `Sender` and `Cc` are not read) must equal the registry's
+  `owner_address` (the From of the accepted note the project was registered from), both stripped and compared
+  without case; else `NOT_OWNER`. This compares header values: the owner address is not an authenticated identity,
+  a DMARC pass does not prove the sender owns the project, and the Mother's trust that the topmost header is its own
+  receiving server's is not verified live. A project id grants nothing, an invitee's address is refused like any
+  address that is not the owner's, and neither the router nor the subject authenticates anyone.
+- **Drive and the registry** (only after the owner check): an invite sends, for each listed address in order
+  (repeats included), one Drive request for a `writer` user permission on `projects/<project_id>/`, with
+  `sendNotificationEmail: false` (Drive is asked not to notify; the Mother emails no invitee), then adds each address
+  not yet among the registry row's `invitees` (compared without case) as `{email, at}`, the first spelling kept. An
+  address already invited is requested again and not listed twice. A revoke, for each address, reads one page of the
+  folder's permission list (no further page) and deletes each permission on it whose `emailAddress` matches without
+  case, whatever its role, then drops every matching entry from `invitees`; an address with no matching permission
+  makes no Drive change and is no error. The registry is saved after all the Drive requests, then the change is audited
+  (`project_invite` or `project_revoke`). Nothing is atomic or rolled back: a failure part way leaves the earlier
+  Drive changes in place and the registry unsaved, and a failure after the save leaves the request applied in full;
+  both answer `INTERNAL`. These are requested operations, not established access: whether an address has a Google
+  account, was notified or can open the folder is not checked, and access held another way (shared-drive membership,
+  a group, a separately shared file, a permission beyond the first page, a copy) is not handled or verified. What
+  Drive does with a repeated request is not verified, and repeated requests are not safe in general: an older
+  invitation applied again after a later revocation can restore unwanted access (`mother.md` §7, Daily research).
+- **Result:** the `mother project invite` envelope. `ok: true` (exit 0): `data` holds `project_id`, `title` (the
+  registry's), exactly one of `invited` (an invite) or `revoked` (a revoke): the message's `emails` as sent (order,
+  spelling and repeats kept, not checked against Drive), `link` (the registry's public link of `publication/`, `null`
+  while the project is a workspace; never the workspace folder's), `dmarc` (`pass`, as the owner check requires),
+  `reply_to` (the checked From address, lowercased) and, when there were any, `images_ignored`; `next` is the
+  command's fixed hint. `ok: false`: `data: null`, `error` {`code`, `message`, `hint`, `violations` (`GATE_FAILED`
+  only)} with no address, title or project id, and `next` the hint or empty; exit 2 for `USAGE`, 3 for the store's
+  environment errors, else 1. Codes: `USAGE`, `BAD_SENDER`, `NO_PROJECT_INVITE`, `GATE_FAILED`, `NOT_FOUND`,
+  `NOT_OWNER`, `INTERNAL` (any unexpected error, a Drive error included). `INTERNAL` can follow some or all of the
+  Drive and registry changes; no result says which.
+- **Acknowledgement** (instructions in skill `research` step 1 and `mother.md` §7, not code): only on arrival (the
+  `inbox` run), for an `ok: true` answer from `project invite` whose `data.reply_to` is an address and whose `data`
+  has exactly one non-empty `invited` or `revoked`, the Mother may send one fixed text: the action and the number of
+  requested addresses (that list's length). The email tool must address it to `data.reply_to` alone, Cc and Bcc
+  empty; when that cannot be ensured, nothing is sent. Neither the text nor the subject holds a title, project id,
+  link, address, `dmarc` or message, and the thread is kept only while the recipient and subject stay as required,
+  else it is a new email (skill `research` step 1 has the instructions). An `ok: false` answer, `INTERNAL`
+  included, gets none; a failed send is not retried and nothing is run again. The daily run and a steward's own
+  `mother project invite` send none. The result above is the contract and the acknowledgement an instructed use of
+  it: it establishes neither access, nor delivery, nor exactly-once processing, nor a durable record of the request.
 
 ## 8. Feedback by email
 
