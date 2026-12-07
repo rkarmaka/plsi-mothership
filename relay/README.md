@@ -22,6 +22,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `limits.js` | fixed-window rate limits and the shared form-route preamble |
 | `http.js` | JSON and HTML responses, security headers, bounded body reads |
 | `sign.js` | encoding, HMAC, hashing, constant-time comparison |
+| `canon.js` | canon-v1 canonical JSON and `sha256:` hashes of COORD documents (`contracts/canon-v1/`); no route uses it yet |
 
 ## Parking and forwarding
 

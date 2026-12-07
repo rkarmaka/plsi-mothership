@@ -1,0 +1,241 @@
+{
+ "spec": "canon-v1 = RFC 8785 (JCS) + profile: |number| <= 2**53-1, no lone surrogates, no duplicate keys",
+ "pinned": [
+  "escaped_non_ascii_input",
+  "escapes",
+  "floats",
+  "integers",
+  "keys_ascii",
+  "keys_utf16_vs_codepoint",
+  "missing_null",
+  "negative_zero_float"
+ ],
+ "vectors": [
+  {
+   "name": "keys_ascii",
+   "group": "ordering",
+   "raw": "{\"b\":1,\"a\":2,\"A\":3,\"aa\":4,\"\":5}",
+   "canonical": "{\"\":5,\"A\":3,\"a\":2,\"aa\":4,\"b\":1}",
+   "sha256": "sha256:a1fc498688561f2ebc13e78b7a1e4805634fc437c3770477a2242d5fb462debc",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "keys_utf16_vs_codepoint",
+   "group": "ordering",
+   "raw": "{\"\\uff21\":1,\"\\ud83d\\ude00\":2,\"\\u00e9\":3,\"e\":4,\"\\u20ac\":5}",
+   "canonical": "{\"e\":4,\"é\":3,\"€\":5,\"😀\":2,\"Ａ\":1}",
+   "sha256": "sha256:45e2aa655179ac1873dd02aedc845c941aab5b3816677f9d02951c6abf9343b0",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "keys_nested",
+   "group": "ordering",
+   "raw": "{\"z\":{\"b\":[{\"d\":1,\"c\":2}],\"a\":null},\"y\":true}",
+   "canonical": "{\"y\":true,\"z\":{\"a\":null,\"b\":[{\"c\":2,\"d\":1}]}}",
+   "sha256": "sha256:2d69c259b57951442243f6f6ccf4003c265f71162a8933bcb0ae5e1f2d167bb8",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "string_nfc",
+   "group": "unicode",
+   "raw": "{\"name\":\"caf\\u00e9\"}",
+   "canonical": "{\"name\":\"café\"}",
+   "sha256": "sha256:645fa443126a8954fc6d871912b8fc67bc2ee8feae417efe55546251962ca74d",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "string_nfd",
+   "group": "unicode",
+   "raw": "{\"name\":\"cafe\\u0301\"}",
+   "canonical": "{\"name\":\"café\"}",
+   "sha256": "sha256:4b7186ff40a64bfae3cb4bd75ac13b0de5ee693190f20812aaff208a77560ca7",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "unit_micro_sign",
+   "group": "unicode",
+   "raw": "{\"unit\":\"\\u00b5M\"}",
+   "canonical": "{\"unit\":\"µM\"}",
+   "sha256": "sha256:203f5950cc770da7cedf050f003bf7b9f6d05ccf37b9034441b705d27f2de7dd",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "unit_greek_mu",
+   "group": "unicode",
+   "raw": "{\"unit\":\"\\u03bcM\"}",
+   "canonical": "{\"unit\":\"μM\"}",
+   "sha256": "sha256:7a47194a5f46eda8175b993a75964197746bcc902057894463786eeabde98c5d",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "escapes",
+   "group": "unicode",
+   "raw": "[\"\\u0000\\u0007\\b\\t\\n\\u000b\\f\\r\\u001f\\\"\\\\\\/\\u007f\\u2028\\ud83d\\ude00\"]",
+   "canonical": "[\"\\u0000\\u0007\\b\\t\\n\\u000b\\f\\r\\u001f\\\"\\\\/ 😀\"]",
+   "sha256": "sha256:ea14819dc780dd27b36d9597c2dce19c980f9fd911ac4d1f55fd84c4daf04782",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "escaped_non_ascii_input",
+   "group": "unicode",
+   "raw": "[\"\\u00e9\\u4e2d\"]",
+   "canonical": "[\"é中\"]",
+   "sha256": "sha256:1e06c351f6e5d7d54d54cdb4f89a8f282da5822e11bcc36c94526add0a70fcd3",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "integers",
+   "group": "numbers",
+   "raw": "[0,-0,1,-1,10,9007199254740991,-9007199254740991]",
+   "canonical": "[0,0,1,-1,10,9007199254740991,-9007199254740991]",
+   "sha256": "sha256:aa379bea9ff18b015b74286957a1aa639e4ccfb7baf0a583224fbeeb76b18283",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "floats",
+   "group": "numbers",
+   "raw": "[10.0,1.5,-1.5,0.1,0.30000000000000004,1e-6,1e-7,1.0E-7,123456789.125,5e-324,2.5e15,0.000123,1E2,1e+2]",
+   "canonical": "[10,1.5,-1.5,0.1,0.30000000000000004,0.000001,1e-7,1e-7,123456789.125,5e-324,2500000000000000,0.000123,100,100]",
+   "sha256": "sha256:d9ad861f5d67d89837d10e1665ecaf5e7c0c38242d374645d66e201a74b43cfa",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "negative_zero_float",
+   "group": "numbers",
+   "raw": "[-0.0]",
+   "canonical": "[0]",
+   "sha256": "sha256:d0bca111f8628137adc4c16f123496dcdd1d590d06cb5d9acd68b39fe656fb97",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "arrays",
+   "group": "arrays",
+   "raw": "[[3,1,2],[],{},[{}],[[[\"deep\"]]]]",
+   "canonical": "[[3,1,2],[],{},[{}],[[[\"deep\"]]]]",
+   "sha256": "sha256:a07165d654c854fef0746813fc0ad0bafdabeabad8ca994e0f6ca2e3d34db04e",
+   "raw_is_canonical": true
+  },
+  {
+   "name": "missing_explicit",
+   "group": "missing",
+   "raw": "{\"n\":{\"missing\":\"not_reported\"}}",
+   "canonical": "{\"n\":{\"missing\":\"not_reported\"}}",
+   "sha256": "sha256:b322dcbe972120fb919e4b47b198852f78bdb411995f1bcb59b4d176cad6f564",
+   "raw_is_canonical": true
+  },
+  {
+   "name": "missing_null",
+   "group": "missing",
+   "raw": "{\"n\":null}",
+   "canonical": "{\"n\":null}",
+   "sha256": "sha256:5b4da02351c1c20974b216a5e3a4edb59ac51cbda6be3e9d82952b4f5beea463",
+   "raw_is_canonical": true
+  },
+  {
+   "name": "missing_omitted",
+   "group": "missing",
+   "raw": "{}",
+   "canonical": "{}",
+   "sha256": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "raw_is_canonical": true
+  },
+  {
+   "name": "missing_empty_string",
+   "group": "missing",
+   "raw": "{\"n\":\"\"}",
+   "canonical": "{\"n\":\"\"}",
+   "sha256": "sha256:6b760ea9d4ac65941818f2a3a9afc102217be814b3a4684c685f38be1054a3d2",
+   "raw_is_canonical": true
+  },
+  {
+   "name": "booleans",
+   "group": "literals",
+   "raw": "[true,false,null]",
+   "canonical": "[true,false,null]",
+   "sha256": "sha256:4d0f18de2133118249c26acc481838d4f6bb6bc1de882d99abbd19ae9397e8df",
+   "raw_is_canonical": true
+  },
+  {
+   "name": "task_spec",
+   "group": "document",
+   "raw": "{\n      \"title\": \"Extract lifespan experiments from synthetic:SYN-PUB-1\",\n      \"kind\": \"publication_extract\", \"target_key\": \"ref:synthetic:SYN-PUB-1\", \"schema_version\": 2,\n      \"aim\": \"All cohorts, all arms, null results included\", \"max_hold_hours\": 336, \"lease_hours\": 24\n    }",
+   "canonical": "{\"aim\":\"All cohorts, all arms, null results included\",\"kind\":\"publication_extract\",\"lease_hours\":24,\"max_hold_hours\":336,\"schema_version\":2,\"target_key\":\"ref:synthetic:SYN-PUB-1\",\"title\":\"Extract lifespan experiments from synthetic:SYN-PUB-1\"}",
+   "sha256": "sha256:ef4223156e676d3934d5433056cb8cca95a92e6075d81ed0646442971abf3cfc",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "contribution_envelope",
+   "group": "document",
+   "raw": "{\n      \"kind\": \"plsi_commons_contribution\", \"envelope_version\": 1, \"commons_project\": \"gp2-synthetic\",\n      \"task_id\": \"t_0123456789abcdef01234567\", \"fence\": 2, \"spec_sha256\": \"sha256:aaaa\", \"schema_version\": 2,\n      \"n\": 1, \"parent_version\": null, \"plsi_version\": \"0.6.0\",\n      \"contribution\": {\"kind\": \"publication_extract\", \"contributor\": \"r_synthetic_alice\",\n                       \"payload\": {\"reference\": \"synthetic:SYN-PUB-1\", \"experiments\": []}, \"base\": {},\n                       \"ai_assisted\": true},\n      \"files\": [{\"name\": \"extraction.csv\", \"sha256\": \"bbbb\", \"bytes\": 92}],\n      \"checks\": {\"validator\": \"gp@0.1.0\", \"errors\": 0, \"warnings\": []}\n    }",
+   "canonical": "{\"checks\":{\"errors\":0,\"validator\":\"gp@0.1.0\",\"warnings\":[]},\"commons_project\":\"gp2-synthetic\",\"contribution\":{\"ai_assisted\":true,\"base\":{},\"contributor\":\"r_synthetic_alice\",\"kind\":\"publication_extract\",\"payload\":{\"experiments\":[],\"reference\":\"synthetic:SYN-PUB-1\"}},\"envelope_version\":1,\"fence\":2,\"files\":[{\"bytes\":92,\"name\":\"extraction.csv\",\"sha256\":\"bbbb\"}],\"kind\":\"plsi_commons_contribution\",\"n\":1,\"parent_version\":null,\"plsi_version\":\"0.6.0\",\"schema_version\":2,\"spec_sha256\":\"sha256:aaaa\",\"task_id\":\"t_0123456789abcdef01234567\"}",
+   "sha256": "sha256:4d9fca72b46143084a091cec3c94fee922fe1ff3fc66c2af80a4accbd4eb0b91",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "artifact_manifest",
+   "group": "document",
+   "raw": "{\n      \"manifest_version\": 1, \"project\": \"00000000-0000-4000-8000-000000000001\", \"candidate_n\": 3,\n      \"files\": [{\"name\": \"report.md\", \"sha256\": \"cccc\", \"bytes\": 2048, \"drive_file_id\": \"SYNTHETIC1\"},\n                {\"name\": \"data.csv\", \"sha256\": \"dddd\", \"bytes\": 17}]\n    }",
+   "canonical": "{\"candidate_n\":3,\"files\":[{\"bytes\":2048,\"drive_file_id\":\"SYNTHETIC1\",\"name\":\"report.md\",\"sha256\":\"cccc\"},{\"bytes\":17,\"name\":\"data.csv\",\"sha256\":\"dddd\"}],\"manifest_version\":1,\"project\":\"00000000-0000-4000-8000-000000000001\"}",
+   "sha256": "sha256:d929891108dfe055a5fc753660527a3899bb238bbc0b99a19fed572a13589ee5",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "scientific_record",
+   "group": "document",
+   "raw": "{\n      \"kind\": \"experiment\", \"schema_version\": 2, \"reference\": \"synthetic:SYN-PUB-1\", \"locator\": {\"figure\": \"1B\"},\n      \"cohort\": \"female\", \"model\": {\"taxon\": \"NCBITaxon:10090\", \"strain\": \"synthetic strain A\"},\n      \"age_at_start\": {\"value\": 12.0, \"unit\": \"mo\"},\n      \"groups\": [{\"key\": \"ctl\", \"role\": \"control\", \"control_type\": \"vehicle\", \"sex\": \"female\", \"n\": 38,\n                  \"interventions\": []},\n                 {\"key\": \"lo\", \"role\": \"intervention\", \"sex\": \"female\", \"n\": {\"missing\": \"not_reported\"},\n                  \"interventions\": [{\"compound\": \"cmp_0000000000000001\",\n                                     \"dose\": {\"amount\": {\"value\": 10.0, \"unit\": \"\\u00b5g/ml\"}, \"per\": \"water\",\n                                              \"basis\": \"unstated\"}, \"route\": \"oral_water\"}]}],\n      \"outcomes\": [{\"endpoint\": \"lifespan_median\", \"group\": \"lo\", \"versus\": \"ctl\",\n                    \"control_value\": {\"value\": 850, \"unit\": \"d\"}, \"treated_value\": {\"value\": 860.5, \"unit\": \"d\"},\n                    \"direction\": \"no_difference\",\n                    \"stats\": {\"reported\": \"not_significant\", \"p\": 0.62, \"p_relation\": \"=\"}}],\n      \"synthetic\": true\n    }",
+   "canonical": "{\"age_at_start\":{\"unit\":\"mo\",\"value\":12},\"cohort\":\"female\",\"groups\":[{\"control_type\":\"vehicle\",\"interventions\":[],\"key\":\"ctl\",\"n\":38,\"role\":\"control\",\"sex\":\"female\"},{\"interventions\":[{\"compound\":\"cmp_0000000000000001\",\"dose\":{\"amount\":{\"unit\":\"µg/ml\",\"value\":10},\"basis\":\"unstated\",\"per\":\"water\"},\"route\":\"oral_water\"}],\"key\":\"lo\",\"n\":{\"missing\":\"not_reported\"},\"role\":\"intervention\",\"sex\":\"female\"}],\"kind\":\"experiment\",\"locator\":{\"figure\":\"1B\"},\"model\":{\"strain\":\"synthetic strain A\",\"taxon\":\"NCBITaxon:10090\"},\"outcomes\":[{\"control_value\":{\"unit\":\"d\",\"value\":850},\"direction\":\"no_difference\",\"endpoint\":\"lifespan_median\",\"group\":\"lo\",\"stats\":{\"p\":0.62,\"p_relation\":\"=\",\"reported\":\"not_significant\"},\"treated_value\":{\"unit\":\"d\",\"value\":860.5},\"versus\":\"ctl\"}],\"reference\":\"synthetic:SYN-PUB-1\",\"schema_version\":2,\"synthetic\":true}",
+   "sha256": "sha256:7d559018785ca2fe83cf088fb96c324b3faad81671a7bb56b12ed2d6460d34d5",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "validation_report",
+   "group": "document",
+   "raw": "{\n      \"validator\": \"geroprotectors@0.1.0\", \"validator_sha256\": \"eeee\", \"version_id\": \"v_0123456789abcdef01234567\",\n      \"content_sha256\": \"sha256:ffff\", \"errors\": [], \"warnings\": [{\"rule\": \"gp-10\", \"path\": \"outcomes[0].stats\"}],\n      \"derived\": [{\"path\": \"outcomes[0].change_pct\", \"value\": 1.2352941176470589}]\n    }",
+   "canonical": "{\"content_sha256\":\"sha256:ffff\",\"derived\":[{\"path\":\"outcomes[0].change_pct\",\"value\":1.2352941176470589}],\"errors\":[],\"validator\":\"geroprotectors@0.1.0\",\"validator_sha256\":\"eeee\",\"version_id\":\"v_0123456789abcdef01234567\",\"warnings\":[{\"path\":\"outcomes[0].stats\",\"rule\":\"gp-10\"}]}",
+   "sha256": "sha256:c480b3ff7b62d2e0d9af2a84aea43a7e68a7e50089cc9ca01c5da7ed3bb9666d",
+   "raw_is_canonical": false
+  },
+  {
+   "name": "nan",
+   "group": "refusal",
+   "raw": "[NaN]",
+   "refuse": true
+  },
+  {
+   "name": "infinity",
+   "group": "refusal",
+   "raw": "[Infinity]",
+   "refuse": true
+  },
+  {
+   "name": "integer_beyond_safe",
+   "group": "refusal",
+   "raw": "[9007199254740993]",
+   "refuse": true
+  },
+  {
+   "name": "integer_text_1e20",
+   "group": "refusal",
+   "raw": "[100000000000000000000]",
+   "refuse": true
+  },
+  {
+   "name": "float_1e300",
+   "group": "refusal",
+   "raw": "[1e300]",
+   "refuse": true
+  },
+  {
+   "name": "lone_surrogate",
+   "group": "refusal",
+   "raw": "[\"\\ud800\"]",
+   "refuse": true
+  },
+  {
+   "name": "duplicate_keys",
+   "group": "refusal",
+   "raw": "{\"a\":1,\"a\":2}",
+   "refuse": true
+  }
+ ]
+}
