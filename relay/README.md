@@ -9,7 +9,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 
 | Module | Job |
 |---|---|
-| `index.js` | entry: the `ROUTES` table (method, KV need, enrollment gate) and dispatch; anything else goes to the static assets |
+| `index.js` | entry: the `ROUTES` table (method, KV need, enrollment gate, D1 need) and dispatch; anything else goes to the static assets |
 | `config.js` | every tunable: lifetimes (`TTL`), body caps (`MAX`), rate limits (`LIMITS`) |
 | `join.js` | `/join/issue` and `/enroll`: one-time enroll codes for an install token |
 | `invites.js` | `/admin/invite`, `/admin/invite/status` and `/pro/claim`: one-time professional invites |
@@ -23,6 +23,8 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `http.js` | JSON and HTML responses, security headers, bounded body reads |
 | `sign.js` | encoding, HMAC, hashing, constant-time comparison |
 | `canon.js` | canon-v1 canonical JSON and `sha256:` hashes of COORD documents (`contracts/canon-v1/`); no route uses it yet |
+| `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
+| `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
 
 ## Parking and forwarding
 
@@ -40,6 +42,45 @@ Secrets (Pages project settings, never in the repo): `TOKEN_HMAC_SECRET`, `MOTHE
 `MOTHERSHIP_SENDER_KEY`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `ADMIN_KEY`, `INTAKE_KEY` (a different random
 value). Variables `ENROLLMENT_OPEN` and optional `PUBLIC_FINDINGS`, KV binding `RELAY_KV` (see `wrangler.toml`), all
 as in WIRE §4. The Turnstile widget must list the relay's hostname.
+
+The D1 binding `COORD_DB` is not in `wrangler.toml`: no D1 database is bound or verified yet (COORD §15, gates P1 and
+P2). Without it every `/coord/*` path answers 503 `coord_not_configured`; WIRE routes never read it.
+
+## Coordination store
+
+`relay/migrations/NNNN_name.sql` (outside `public/`, so never served) only move forward, and a committed file is never
+edited. Tables are `STRICT` and named `coord_*`. Each file ends by recording its number in `coord_schema`, and
+`GET /coord/info` answers 200 `{ok, coord_version, schema_version}` only when the recorded versions are exactly
+1..`SCHEMA_VERSION` (`coord.js`); otherwise 503 `coord_schema_mismatch`, or 503 `coord_unavailable` when the read
+fails. An operator applies migrations; no request does.
+
+All SQL is written in the code. `stmt(sql, values)` turns `@name` into `?N` and refuses, before anything is sent: a
+statement other than SELECT, INSERT, UPDATE, DELETE or WITH; `;` or `?` anywhere; `:name`, `$name`, comments, `` ` ``
+or `[` outside quotes; a missing or unused value; a value other than null, a well-formed string or a finite number
+(whole numbers only when safe); more than 100 names or 100,000 bytes. These checks are textual, not a SQL parser,
+an authorization check or a sandbox, and they cannot tell whether a statement is right.
+
+A protected change is one `guarded(key, build)` call, which is one D1 batch. The store draws a fresh random `attempt`
+and calls `build(attempt)` for `[guard, ...effects]`, each binding `@key` and `@attempt`. The guard is an INSERT that
+records (key, attempt) only when every check holds and adds nothing on a replayed key (`ON CONFLICT DO NOTHING`, after
+a `WHERE`); each effect acts only `WHERE EXISTS (SELECT 1 FROM <guard table> WHERE key = @key AND attempt = @attempt)`.
+Conditioning an effect on the key alone is wrong: a replay or a refused attempt would see the row an earlier call left
+and act again. The guard table should hold `attempt` as `NOT NULL UNIQUE`.
+
+- `StoreError`: no success reported. `bad_statement`: refused, nothing sent. `store_failed`: the outcome is unknown.
+  D1 documents that a failed batch is rolled back, but a lost response also arrives as `store_failed`, after a batch
+  that may have committed. It is no permission to retry blindly: a repeated `batch()` may apply twice, and a repeated
+  `guarded()` with the same key answers `applied: false` whether or not the lost attempt applied.
+- `CommittedViolation`: the store reported success, so a batch committed. `bad_result` (an unreadable answer),
+  `guard_rows` (the guard added several rows), `unguarded_effect` (an effect changed rows while the guard refused).
+  These are diagnostics found after commit: they undo nothing and are never retried. Binding `@attempt` does not
+  prove an effect is conditioned on it, and nothing detects a badly guarded effect when its guard applies, or a guard
+  that replaces a replayed key's row.
+
+Outstanding before any protected mutation endpoint is exposed: reconciling a lost response; limits on string values
+and on batch size; a correctness review of each operation's guard SQL; the result shape and `changes` counts of
+deployed D1; atomicity of concurrent batches on deployed D1; a check of the bundled worker (`npm run upload`); and
+Cloudflare gates P1 and P2 (COORD §15).
 
 ## Limits
 
@@ -67,11 +108,15 @@ framing and no inline styles, so the pages' CSS lives in `relay.css`. Nothing ma
 ## Test and deploy
 
 ```sh
-npm test            # node --test, offline: fake KV and assets, stubbed Turnstile and Mother
+npm test            # node --test, offline: fake KV and assets, stubbed Turnstile and Mother, D1 faked on node:sqlite
 npm run upload && RELAY_WORKER=upload npm test    # the same tests against the drag-and-drop bundle
 npx wrangler pages dev public     # check before deploying: GET /relay answers 405, GET /join and GET /pro show their pages
 npx wrangler pages deploy public --project-name=plsi-mothership-relay
 ```
+
+The D1 fake (`test/d1.js`) copies D1's result shape and batch semantics over node:sqlite (Node prints an experimental
+warning) and is stricter than node:sqlite about multiple statements, binding counts and transaction control. Its
+results are node:sqlite evidence: sequential, local, and silent on deployed D1 and on concurrent batches.
 
 For a dashboard drag-and-drop deploy (Direct Upload), which takes a single `_worker.js` file but not the module
 folder: `npm run upload` bundles the worker into `upload/_worker.js` (esbuild) next to the HTML pages and `relay.css`;

@@ -2,6 +2,7 @@
 
 import { ack } from './ack.js';
 import { admin } from './admin.js';
+import { coordInfo, coordUnknown } from './coord.js';
 import { fail, secured } from './http.js';
 import { claim } from './invites.js';
 import { enroll, joinIssue } from './join.js';
@@ -9,7 +10,8 @@ import { publicRead } from './reads.js';
 import { relay } from './relay.js';
 import { closedPage, page } from './turnstile.js';
 
-// path (or '/<prefix>/' for all under it) -> {method, handler, kv: needs RELAY_KV, enrollment: needs ENROLLMENT_OPEN}.
+// path (or '/<prefix>/' for all under it) -> {method ('*': any), handler, kv: needs RELAY_KV, enrollment: needs
+// ENROLLMENT_OPEN, coord: needs COORD_DB}.
 const ROUTES = {
   '/join': { method: 'GET', handler: page, enrollment: true },
   '/join/issue': { method: 'POST', handler: joinIssue, kv: true, enrollment: true },
@@ -20,14 +22,17 @@ const ROUTES = {
   '/ack': { method: 'POST', handler: ack, kv: true },
   '/public/': { method: 'GET', handler: publicRead, kv: true },
   '/admin/': { method: 'POST', handler: admin, kv: true },
+  '/coord/info': { method: 'GET', handler: coordInfo, coord: true },
+  '/coord/': { method: '*', handler: coordUnknown, coord: true },
 };
 
 function dispatch(request, env, path, route) {
-  if (request.method !== route.method) return fail('method_not_allowed', 405);
+  if (route.method !== '*' && request.method !== route.method) return fail('method_not_allowed', 405);
   if (route.enrollment && env.ENROLLMENT_OPEN !== '1') {
     return route.method === 'GET' ? closedPage() : fail('enrollment_closed', 503);
   }
   if (route.kv && !env.RELAY_KV) return fail('relay_not_configured', 503);
+  if (route.coord && !env.COORD_DB) return fail('coord_not_configured', 503);
   return route.handler(request, env, path);
 }
 
