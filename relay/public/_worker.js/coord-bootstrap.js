@@ -74,7 +74,8 @@ const POST = Object.freeze([
 // another kind, bound to another identity, closed or expired is one refusal, code_invalid; then kind_initialized.
 // The identical request after a commit (a lost response) is answered from its event while the redeemer's credential
 // is current and it is active and unrestricted in the kind; it grants nothing again. Returns {internal, external}
-// (coord-op.js answered()); external on success: {ok, replay, kind, role}.
+// (coord-op.js answered()); external on success: {ok, replay, kind, role, grant_id}, the steward grant this redemption
+// created, taken from its event (a replay names the original grant, never a later one).
 export async function redeemBootstrapCode(binding, cred, input) {
   const { kind, code, nonce } = input ?? {};
   if (typeof kind !== 'string' || !KIND.test(kind) || parseNonce(nonce) === null) return refusal('bad_request');
@@ -95,5 +96,6 @@ export async function redeemBootstrapCode(binding, cred, input) {
     ],
     effects: EFFECTS, post: POST,
   });
-  return answered(result, { replay: result.outcome === 'replayed', kind, role: 'steward' });
+  return answered(result, result.ok
+    ? { replay: result.outcome === 'replayed', kind, role: 'steward', grant_id: result.event.grant_id } : {});
 }

@@ -209,6 +209,10 @@ Nobody else issues, grants or revokes roles:
 
 No executor role code is issued until the executor endpoints are specified (OPEN, §17).
 
+[POLICY, 2026-12-12] Revoking and renouncing are destructive role operations. Each names the exact grant it ends by its
+immutable grant id, and never another grant found by identity, role and kind. Re-appointment creates a distinct grant
+with a new id; an ended grant never becomes live again. The rules are in §10.1 (exact record targeting).
+
 ### 4.4 Effective authority [POLICY]
 
 An identity has effective authority for role R at scope S exactly when all of the following hold at the time of the
@@ -251,6 +255,23 @@ redeemer restricted in that kind, are refused without spending the code.
   becoming usable again, even after the suspension or restriction is lifted. The atomic invalidation that does this
   belongs to those operations (DEFERRED to 008D); until then they do not exist.
 
+[POLICY, 008C.3 review, 2026-12-12] Role codes:
+
+- at most one role code outstanding per target identity, role and kind is a policy invariant (`code_outstanding`), not
+  a quota to tune;
+- an outstanding role code counts towards its issuing grant's quota and its target's limit until it is redeemed or
+  cancelled. This holds for an expired code, and for a dead one (issued through a grant that has since ended, so it
+  never redeems). Nothing cleans codes up automatically;
+- an effective steward of the kind cancels a role code through the existing steward cancellation (§4.3, D5);
+- a steward who names itself as the target of a role code or a revocation is refused as `target_self`. A holder ends
+  its own role by renouncing it;
+- each guard keeps its explicit code-type, effective-authority and last-steward checks, even where earlier checks
+  already imply them.
+
+**Status.** Kind-scoped role codes (steward and reviewer), their redemption and cancellation, revocation and
+renunciation are implemented locally in 008C.3 (`coord-issue.js`, `coord-roles.js`; relay/README.md), on no route.
+Project scopes and executor codes are not built. The evidence is node:sqlite only (§15).
+
 ### 4.6 Membership is separate [POLICY]
 
 Future membership policy, for Gazette project membership and any later kind of membership, is kept separate from
@@ -285,6 +306,11 @@ What the guard does and does not do:
   administered and only §7 remains. Lost credentials remain a recovery limitation (§9.3).
 - A compromised last steward cannot be suspended or removed through an ordinary operation. The guard stays
   transactional, and only §7 applies.
+
+**Status.** Role revocation and renunciation keep this guard locally since 008C.3 (`coord-roles.js`), read from the
+effective-authority view inside the change's transaction and checked again by a post-condition. Each targets its exact
+grant (§10.1); the guard applies to that grant unchanged. Permanent revocation,
+suspension and restriction are 008D. Concurrent removals are shown interleaved sequentially on node:sqlite only (P2).
 
 ## 6. Bootstrap (ID-3) [POLICY]
 
@@ -506,7 +532,20 @@ The §9.4 replay covers enrollment and rotation only. It does not extend to:
   A lost operator enrollment response leaves at worst an orphan identity with no role after the recovery window;
   the kind is untouched.
 - **Redemption of a role code or a Gazette membership code.** The authenticated redeemer can see the result
-  (`whoami`; DOMAIN for membership), and no credential is lost.
+  (`whoami`; DOMAIN for membership), and no credential is lost. A lost role-code redemption response is also answered
+  from its event by the identical request (§10.1; 008C.3).
+
+**The outstanding-code read [POLICY, 2026-12-12].** A read that lists outstanding codes must exist before any issuance
+endpoint is exposed (O4). It is not built. It must:
+
+- show each outstanding code as one of the following:
+  - usable;
+  - expired;
+  - permanently invalid: a steward's code whose issuing grant has ended, or an operator code whose kind is
+    initialized (§6). 008D's suspension, restriction and permanent revocation of an issuer also make that issuer's
+    codes permanently invalid (§4.5);
+- give each code's id, which an authorized party needs to cancel it (§4.3, D5);
+- never give a code's text or digest.
 
 ## 10. Audit (ID-8) [POLICY]
 
@@ -569,6 +608,45 @@ bodies, user-agent strings or any other personal information the event does not 
 - **Outcomes** the client can tell apart: applied; replayed; refused, with a fixed error code; unknown (the change may
   have committed: send the identical request, never a new nonce); inconsistent (it committed and an invariant failed
   after commit: never retried, and investigated).
+- **Refused retries [POLICY, 2026-12-12].** A replay is answered only under current authentication and authorization,
+  so a retry can be refused although the original request committed:
+  - a refused retry never establishes that the original request failed to commit;
+  - a refused retry never undoes an earlier committed change;
+  - a client that can no longer reconcile an unknown outcome, because its caller lost the standing or authority the
+    replay needs, keeps that outcome unresolved. It neither reports the change as failed nor sends the request again
+    with a new nonce;
+  - there is no unauthenticated lookup of an operation's outcome, and reconciliation never relaxes authorization.
+
+  What a replay needs, per operation (008C.3):
+  - a renunciation is acknowledged under the holder's current authentication, status and standing in the kind, without
+    the role it ended;
+  - an issuance, a cancellation or a revocation by a steward also needs the caller's current effective stewardship of
+    the kind;
+  - a refused acknowledgement does not establish that an earlier request failed to commit (above).
+- **Exact record targeting [POLICY, 2026-12-12].** A destructive operation names the exact record it changes by its
+  immutable id, never a record found by name:
+  - role revocation and renunciation require a `grant_id`, and it is part of the request fingerprint (its parameters);
+  - inside the authoritative transaction the guard requires that exact grant to exist and be live, to be of the
+    request's kind and role, and to belong to the named identity (for a revocation) or to the authenticated caller (for
+    a renunciation, whose grant must also be effective). Every other check (authority, identity, restriction, schema,
+    last effective steward) is kept;
+  - a missing or malformed grant id is `bad_request`; a grant id that names no grant, an ended grant, or a grant of
+    another identity, role or kind is `grant_not_found`. Nothing falls back to another grant;
+  - re-appointment creates a distinct grant. So a request whose outcome is unresolved cannot end a replacement grant.
+    Sent again with its nonce after its grant ended and a replacement was made, it is `grant_not_found` if it never
+    committed, and acknowledged from its event, naming the original grant, if it did. The same nonce with another grant
+    id is `request_reused` once the original committed;
+  - carried forward: 008D, 008E and 008F apply the same rule wherever an operation targets a versioned or replaceable
+    record. This records the requirement only; nothing there is implemented.
+- **Grant ids in answers [POLICY, 2026-12-12; amends the 008C.3 review's "no grant id"].** A grant id is a record
+  reference, not a credential. Authorized callers receive it: the success answer of a role-code redemption, a bootstrap
+  redemption, a revocation and a renunciation carries the id of the grant made or ended, and so does each authorized
+  replay of those operations, taken from the original committed event and never from a replacement grant. Each is
+  given only under the operation's current authentication and authorization, and no unauthenticated lookup exposes
+  grant ids.
+- **The roles read [POLICY, 2026-12-12].** A caller needs a grant's exact id to end it, so an authorized read of role
+  grants must exist before the revocation and renunciation endpoints are exposed. It is not built; who may read which
+  grants is decided with it.
 - **Before commit.** Each effect's row count, post-conditions and the database's integrity rules are checked inside
   the transaction, and a failure rolls all of it back. An effect is an INSERT, UPDATE or DELETE: its assertion reads
   `changes()`, the row count of the last such statement, which a SELECT leaves unchanged. The store reports a
@@ -783,7 +861,7 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O1 | kind identifiers and how a kind is registered | **Decided (D1):** a migration-controlled registry; each kind in its own reviewed migration (§4.1) | GZ (each kind's name) | each domain's migration |
 | O2 | storage names, code format, hash function, code ids, HTTP paths, request fields and error codes | **Decided (D9):** storage names (migration 0003), code format, digest and ids (§8.1). Still OPEN: HTTP paths, request fields, status codes | ID, BE, CL | the endpoint proposals |
 | O3 | whether the bootstrap mode is fixed at issuance (a mode B code bound to a research id) or chosen at redemption; one bootstrap secret, or one per kind | **Decided (D2):** mode B only, bound at issuance; one `COORD_BOOTSTRAP_SECRET` (§6) | — | — |
-| O4 | who may cancel each type of code; how an issuer finds a code whose issuance response was lost | **Decided (D5):** §4.3, §9.5. Listing codes waits for reads | — | — |
+| O4 | who may cancel each type of code; how an issuer finds a code whose issuance response was lost | **Decided (D5):** §4.3, §9.5. Listing codes waits for reads; what the listing must show is decided (§9.5, 2026-12-12) | — | — |
 | O5 | whether enrollment redemption re-verifies the issuer's authority | **Decided (D4):** yes, through the issuing grant (§8.2) | — | — |
 | O6 | an enrollment request carrying an invalid or stale credential | **Decided (D6):** any Authorization header is refused, unvalidated (§8.2) | — | — |
 | O7 | a role code for a role already held, or for a restricted or suspended redeemer | **Decided (D4):** refused without spending the code (§4.5) | — | — |
@@ -842,3 +920,28 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | The operator's identical issuance request is answered after the kind's initialization with the code id and replay marker only; any effective steward of a kind cancels any steward's code of that kind | §4.3, §6, §9.5 |
 | A valid enrollment code's holder can learn whether a handle is taken: a limited disclosure that endpoint throttling must bound before enrollment is exposed | §8.1, O14 |
 | The internal error codes and the module placement of relay/README.md; HTTP mappings stay deferred | O2 |
+
+**Decisions on the final 008C.3 review (2026-12-12).**
+
+| Decision | Recorded in |
+|---|---|
+| Outstanding role codes count towards the issuing grant's quota and the target's limit until they are redeemed or cancelled, expired codes and dead codes (issued through an ended grant) included. No automatic code cleanup | §4.5, §8; relay/README.md |
+| At most one outstanding role code per target identity, role and kind is a policy invariant | §4.5 |
+| A steward who names itself as a role code's target or a revocation's target is refused as `target_self` | §4.5 |
+| Role codes are cancelled through the existing authorized steward cancellation (`code_cancel`) | §4.3, §4.5 |
+| A self-renunciation is acknowledged on replay under the holder's current applicable identity authentication, without the role it ended | §10.1 |
+| The external answers then approved carried no grant id. Superseded the same day by the exact grant targeting decisions below | §10.1; relay/README.md |
+| The explicit code-type, effective-authority and last-steward checks stay in each guard, even where earlier checks imply them | §4.5 |
+| The outstanding-code read, required before any issuance endpoint, distinguishes usable, expired and permanently invalid codes and gives the ids an authorized canceller needs | §9.5, O4 |
+| A refused retry never establishes that the original request failed to commit and never undoes it. A client that loses the authority to reconcile keeps the outcome unresolved. There is no unauthenticated outcome lookup | §10.1 |
+
+**Decisions on exact grant targeting (008C.3, 2026-12-12).**
+
+| Decision | Recorded in |
+|---|---|
+| Revocation and renunciation require an immutable grant id, part of the request fingerprint. The guard requires that exact grant: existing, live, of the request's kind and role, and the named identity's (revocation) or the caller's (renunciation). No fallback to another grant; a grant that does not match is `grant_not_found` | §4.3, §10.1; relay/README.md |
+| Re-appointment creates a distinct grant, and an unresolved request cannot end a replacement grant | §4.3, §10.1 |
+| Grant ids are record references, not credentials. Successful role-code and bootstrap redemptions, revocations and renunciations, and their authorized replays (from the original committed event), return the grant id. No unauthenticated lookup. Amends the "no grant id" decision above | §10.1; relay/README.md |
+| An authorized roles read is required before the revocation and renunciation endpoints are exposed. Not built | §10.1; relay/README.md |
+| A refused acknowledgement does not establish that an earlier request failed to commit | §10.1 |
+| Exact record targeting carries forward to 008D, 008E and 008F wherever an operation targets a versioned or replaceable record. Not implemented there | §10.1; relay/README.md |

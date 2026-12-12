@@ -32,8 +32,9 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-authority.js` | SQL conditions over `coord_effective_roles`: role held, grant effective, last steward (COORD §4.4, §5) |
 | `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1); `answered()`: an operation's internal result and its external answer; no route uses it yet |
 | `coord-bootstrap.js` | the bootstrap secret check and mode B redemption (COORD §6); no route uses it yet |
-| `coord-issue.js` | issuing and cancelling enrollment and bootstrap codes, by the operator or a kind steward (COORD §4.3, §8); no route uses it yet |
+| `coord-issue.js` | issuing and cancelling enrollment, bootstrap and role codes, by the operator or a kind steward (COORD §4.3, §8); no route uses it yet |
 | `coord-enroll.js` | enrollment and its commit-reveal recovery (COORD §8.2, §9.4); no route uses it yet |
+| `coord-roles.js` | role-code redemption, revocation and renunciation in a kind, with last-steward protection (COORD §4.3 to §4.5, §5); no route uses it yet |
 
 ## Parking and forwarding
 
@@ -212,8 +213,8 @@ reconciliation for ordinary changes; enrollment and bootstrap (008C.2, below) me
 
 Migration 0003 (schema version 3) adds the registries, the code and grant records, the audit events and the runner's
 assertion view. It registers no kind: each kind arrives in its own reviewed migration (COORD §4.1, D1). Nothing here
-is on a route. Bootstrap, enrollment and code issuance are 008C.2 (below); role redemption, revocation and
-renunciation are 008C.3.
+is on a route. Bootstrap, enrollment and code issuance are 008C.2 (below); role codes, their redemption, revocation and
+renunciation are 008C.3 (below).
 
 | Object | Holds |
 |---|---|
@@ -298,8 +299,9 @@ Requirements carried forward:
     must insert that identity (a fresh `newId('r')`, one row) before closing the code (one row);
   - codes and nonces reach SQL only as digests, ids come only from `newId()`, and checks depend only on the stored
     state, the bound values and `clock.now`.
-- **008C.3 (roles):** grant-bound role codes, no self-issued code, one outstanding code per target role, the issuer
-  re-checked through its grant at redemption, quotas counted inside the guard. Also: a role redemption inserts the
+- **008C.3 (roles), met in "Role administration" below:** grant-bound role codes, no self-issued code, one
+  outstanding code per target role, the issuer re-checked through its grant at redemption, quotas counted inside the
+  guard. Also: a role redemption inserts the
   grant and closes the code, one row each and in that order; `code_cancel` and `role_revoke` check the actor's
   effective steward authority in the guard, because their triggers check only the event (and, for a revocation, that
   the actor is not the holder); revocation and renunciation keep last-steward protection.
@@ -336,7 +338,7 @@ HTTP paths, request fields and statuses are decided at the endpoint stage (COORD
 | `cancelOperatorCode(db, env, secret, {kind, code_id, nonce})` | bootstrap secret, `bootstrap_cancel`, kind | `code_not_found` (no operator code with this id in the kind); `code_closed` | the code cancelled | `replay`, `code_id` |
 | `issueStewardEnrollmentCode(db, cred, {kind, nonce})` | credential, `code_issue`, kind | `not_steward` (also on a replay); `code_quota` (10 outstanding per steward grant); `id_collision` | the code, recorded against the steward's grant | as for issuance |
 | `cancelStewardCode(db, cred, {kind, code_id, nonce})` | credential, `code_cancel`, kind | `not_steward` (also on a replay); `code_not_found` (no steward code with this id in the kind); `code_closed` | the code cancelled | `replay`, `code_id` |
-| `redeemBootstrapCode(db, cred, {kind, code, nonce})` | credential, `bootstrap_redeem`, kind | `code_invalid` (no outstanding, unexpired bootstrap code of the kind bound to the caller); `kind_initialized`; `id_collision` | the initialization, the steward grant, the code redeemed | `replay`, `kind`, `role` |
+| `redeemBootstrapCode(db, cred, {kind, code, nonce})` | credential, `bootstrap_redeem`, kind | `code_invalid` (no outstanding, unexpired bootstrap code of the kind bound to the caller); `kind_initialized`; `id_collision` | the initialization, the steward grant, the code redeemed | `replay`, `kind`, `role`, `grant_id` (the steward grant it created, from its event; since 2026-12-12, 008C.3) |
 | `enroll(db, env, headers, {code, handle, commitment, nonce})` | `ENROLLMENT`, `enroll`, identity | `code_invalid` (unknown, closed or expired, or its issuer no longer eligible); `handle_taken`; `id_collision` | the identity (version 1, active), the code redeemed | `replay: false`, `rid`, `handle`, `credential`; or `replay: true` alone |
 | `recoverEnrollment(db, env, headers, {code, handle, recovery})` | none: a read | `recovery_unavailable`, the same for every ineligible request | none | `rid`, `credential` |
 
@@ -478,6 +480,138 @@ Decided on the 008C.2 review (2026-12-11), and recorded in COORD §17:
 - the operator's issuance replay after initialization;
 - a steward cancelling any steward's code of the kind;
 - the module placement and the internal error codes. HTTP mappings stay deferred.
+
+## Role administration (008C.3)
+
+The operations below run on the 008C.1 runner, as 008C.2's do, and return `{internal, external}`. They add no
+migration, table or route: migration 0003 already holds role codes, grants and their rules. Each acts as a research
+credential in the kind's scope, so the runner's refusals come first: `coord_schema_mismatch`, `kind_unsupported`, the
+caller's credential version, status and restriction in the kind, and `request_reused`.
+
+| Operation | Action | Checks in the transaction, in order, after the runner's | Effects | Success answer |
+|---|---|---|---|---|
+| `issueRoleCode(db, cred, {kind, rid, role, nonce})` (`coord-issue.js`) | `code_issue` | `not_steward` (also on a replay); `target_self`; `target_ineligible` (unknown, not active, or restricted in the kind); `role_held` (a live grant of the role in the kind); `code_outstanding` (one outstanding role code per identity, role and kind, from any issuer, expired or not); `code_quota` (10 outstanding role codes per steward grant, expired or not); `id_collision` | the code, bound to `rid`, `role` and the kind and recorded against the caller's grant, for 72 hours | `replay` and `code_id`; `code` and `expires_at` the first time only |
+| `cancelStewardCode(db, cred, {kind, code_id, nonce})` (008C.2) | `code_cancel` | as in 008C.2: any effective steward of the kind cancels any steward's code of the kind, role codes included | the code cancelled | `replay`, `code_id` |
+| `redeemRoleCode(db, cred, {kind, code, nonce})` | `role_grant` | `code_invalid` (unknown, of another kind, bound to another identity, closed, expired, or its issuing grant no longer effective); `role_held`; `id_collision` | the grant, then the code redeemed | `replay`, `kind`, `role`, `grant_id` (the grant it created) |
+| `revokeRole(db, cred, {kind, rid, role, grant_id, nonce})` | `role_revoke` | `not_steward` (also on a replay); `target_self`; `grant_not_found` (`grant_id` is not a live grant of `rid`'s, of the role, in the kind; effective or not); `last_steward` | that grant ended | `replay`, `kind`, `rid`, `role`, `grant_id` (the grant ended) |
+| `renounceRole(db, cred, {kind, role, grant_id, nonce})` | `role_renounce` | `grant_not_found` (`grant_id` is not the caller's own effective grant of the role in the kind); `last_steward` | that grant ended | `replay`, `kind`, `role`, `grant_id` (the grant ended) |
+
+Before the store an operation also refuses `bad_request` (a malformed kind, research id, grant id or nonce; a missing
+grant id too), then `role_unsupported` (anything but `steward` and `reviewer`: no executor until O8), and a redemption
+`code_invalid` for a code text that is malformed or of another type.
+
+**Lifecycle.**
+- A kind steward issues a role code bound to one existing identity other than itself, one role and the kind. The code
+  records the steward's grant. A post-condition ties the stored code to the requested identity, role and kind and to
+  the caller's effective steward grant.
+- The bound identity redeems it with its own current credential. One transaction writes the event, inserts the grant,
+  then closes the code, one row each, in the order 0003's rules require. Post-conditions require that the grant is
+  this event's, the caller's live grant of the code's role, and effective, and that this event closed the presented
+  code. A refusal leaves the code outstanding, including for a caller who holds the role already or is restricted in
+  the kind.
+- A grant ends once: revoked by an effective steward of the kind, never by its holder (`target_self`), or renounced by
+  its holder. The request names the grant by its id, the event records that id, and the effect ends exactly that grant;
+  a post-condition checks that it was the holder's grant of that role in the kind. An ended grant stays recorded, and
+  re-appointment is a new grant, with a new id, from a new code.
+- A code redeems only while its issuing grant is effective. A grant that ended never becomes effective again, so its
+  codes stay dead after the issuer is appointed again. While the issuer is restricted or suspended its codes are
+  `code_invalid`; once that is lifted they redeem again, until 008D adds the atomic invalidation COORD §4.5 assigns to
+  those operations.
+- Nothing cancels codes automatically. A code issued through an ended grant stays outstanding and keeps its target's
+  place (`code_outstanding`) until an effective steward of the kind cancels it, which needs its id. The read listing
+  outstanding codes, required before any issuance endpoint, must therefore show such dead codes too.
+
+**Last-steward protection (COORD §5).** Revocation and renunciation share one guard, read from
+`coord_effective_roles`: when the grant is a steward grant, another identity must be an effective steward of the kind.
+A post-condition counts the kind's effective stewards again after the change. Suspended, revoked and restricted
+stewards do not count, and neither do stored grants alone. Removing an ineffective steward's grant is allowed: the
+count does not change. For a revocation the guard is implied by the checks before it, since the revoker is an
+effective steward other than the holder and stays one. Reviewer grants are not guarded. The guard runs inside the
+change's transaction; that two concurrent removals cannot both pass on deployed D1 needs P2.
+
+**Replays: applying and acknowledging.** The identical request after a commit is answered from its event and never
+applied again. Applying needs every check above. Acknowledging needs:
+- the same identity, since the fingerprint names it;
+- the runner's checks: its current credential, active, and not restricted in the kind;
+- for an issuance or a revocation, that the caller is still an effective steward of the kind.
+
+A change's own preconditions are not required again, because the change consumed them:
+- the code a redemption closed;
+- the grant a renunciation ended;
+- the target grant and the last-steward count of an ending.
+
+So a renunciation is acknowledged although its holder no longer holds the role. An acknowledgement grants, restores
+and ends nothing: after a re-appointment, the identical revocation or renunciation leaves the new grant live, and its
+`grant_id` names the grant the original change ended. It needs no time window. A historical event establishes no
+authority: a revoker who is no longer a steward gets `not_steward`.
+
+**Exact grant targeting (COORD §4.3, §10.1).** Revocation and renunciation are destructive, so each names the exact
+grant it ends by its immutable id, and that id is part of the request fingerprint. Inside the transaction the guard
+requires that grant to exist, to be live (effective, for a renunciation), and to be of the named kind and role and
+belong to the named identity (the caller itself, for a renunciation). It never falls back to another grant: a missing
+or malformed id is `bad_request`; an ended grant, or one of another identity, role or kind, is `grant_not_found`.
+Re-appointment creates a distinct grant, so a request whose outcome is unknown cannot end a replacement:
+- if it never committed (it never reached the store, or rolled back), sending it again with its nonce after its grant
+  ended and a replacement was made is `grant_not_found`, and nothing changes (test RX1);
+- if it committed, the identical request is acknowledged from its event, naming the original grant, and the
+  replacement stays live (RL5);
+- the same nonce with another grant id is `request_reused` once the original committed (RV4, RN3, RL5).
+
+The same holds for redemptions: an authorized replay answers the `grant_id` of the grant the redemption created, from
+its event, even after that grant ended and was replaced (RX6).
+
+**Grant ids in answers.** A grant id is a record reference, not a credential. The success answers of a role-code
+redemption, a bootstrap redemption, a revocation and a renunciation carry the `grant_id` of the grant made or ended, and
+so do their authorized replays, always from the original committed event. They are given only under each operation's
+current authentication and authorization; no unauthenticated lookup exposes them.
+
+**Lost responses.** Every operation's lost response is reconciled by the identical request: an issuance with the code
+id (the text is lost: cancel the code and issue another), and the others from the event. A request with a fresh nonce
+after a commit never applies twice, but its refusal (`code_invalid`, `grant_not_found`, `code_outstanding`) reads as
+if nothing had happened. A client therefore never answers an unknown outcome with a new nonce.
+
+**Refused retries (COORD §10.1).** The identical request is acknowledged only under the caller's current standing
+(and stewardship, where the operation needs it), so a retry can be refused although the original committed:
+- the refusal never establishes that the original request failed to commit, and never undoes it (tests RA2, RL5);
+- a client that loses the standing or authority to reconcile keeps the outcome unresolved. It never reports the
+  change as failed and never retries it with a new nonce;
+- nothing offers an unauthenticated outcome lookup, and reconciliation never relaxes authorization.
+
+Evidence: node:sqlite and Node's WebCrypto, one call at a time (`test/coord-roles.test.js`). Competing redemptions,
+cancellations, revocations and renunciations are interleaved sequentially, as in 008C.2. Nothing here ran on workerd
+or deployed D1, and nothing shows behaviour under concurrent batches.
+
+Outstanding before any of this is on a route, in addition to the 008C.2 list:
+- P2 for concurrent redemptions and last-steward removals;
+- the outstanding-code read (COORD §9.5). It shows each outstanding code as usable, expired or permanently invalid
+  (for example, its issuing grant has ended), and gives the ids an authorized canceller needs;
+- an authorized roles read (COORD §10.1), before the revocation and renunciation endpoints: a caller needs the exact
+  grant id to end a grant. Not built;
+- 008D: suspension, restriction and permanent revocation invalidate the affected issuer's outstanding codes atomically,
+  and keep the whole-identity last-steward guard;
+- 008D, 008E and 008F: wherever an operation targets a versioned or replaceable record, it names that exact record by
+  its immutable id, bound into the fingerprint, as revocation and renunciation do (COORD §10.1). Not implemented there;
+- HTTP paths, request fields, statuses and failure throttles.
+
+Decided on the 008C.3 review (2026-12-12), and recorded in COORD §17:
+- outstanding role codes count towards quotas and the per-target limit until redeemed or cancelled, expired and dead
+  codes included. No automatic cleanup;
+- `target_self`;
+- at most one outstanding role code per target identity, role and kind, as a policy invariant;
+- role codes cancelled through the existing steward cancellation;
+- a self-renunciation acknowledged on replay under the holder's current identity authentication;
+- no grant id in the external answers then approved (superseded the same day, below);
+- the explicit code-type, effective-authority and last-steward checks kept, even where redundant;
+- what the outstanding-code read must show;
+- a refused retry never read as a failed commit.
+
+Decided on exact grant targeting (2026-12-12), and recorded in COORD §17:
+- revocation and renunciation require an immutable `grant_id`, bound into the fingerprint, and end exactly that grant,
+  never falling back to another; a grant that does not match is `grant_not_found`;
+- grant ids are returned to authorized callers: redemptions (role code and bootstrap), revocations, renunciations and
+  their authorized replays, from the original event;
+- an authorized roles read is required before the revocation and renunciation endpoints are exposed;
+- the exact-record targeting principle carries forward to 008D, 008E and 008F.
 
 ## Limits
 

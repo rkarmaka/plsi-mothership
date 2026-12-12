@@ -2,8 +2,9 @@
 // - The operator, authenticated by the bootstrap secret (coord-bootstrap.js) before it acts as BOOTSTRAP, issues
 //   enrollment codes and bootstrap codes bound to an existing identity, for a registered kind not yet initialized, and
 //   cancels operator codes at any time, including after the kind is initialized.
-// - An effective steward of an initialized kind issues enrollment codes through their steward grant, and cancels any
-//   steward's code in that kind.
+// - An effective steward of an initialized kind issues enrollment codes and role codes through their steward grant,
+//   and cancels any steward's code in that kind, a role code included. A role code is bound to one existing identity
+//   other than the issuer, one role (steward or reviewer) and the kind; coord-roles.js redeems it.
 // A code's text is drawn here and appears only in the answer of the change that stored its digest. The identical
 // request after a commit (a lost response) is answered with the original code's id, while the issuer is still
 // authenticated and authorized, and never with the code, which is not stored and is never drawn again (D5).
@@ -40,10 +41,20 @@ const IS_STEWARD = { error: 'not_steward', sql: 'issuer.grant_id IS NOT NULL', r
 const outstanding = (where) => `(SELECT count(*) FROM coord_codes WHERE ${where} AND state = 'outstanding')`;
 const UNINITIALIZED = { error: 'kind_initialized', sql: `NOT ${kindInitialized('@scope_kind')}` };
 
+// The identity a bootstrap or role code is bound to (@rid): it exists, is active and is not restricted in the scope's
+// kind.
+const TARGET = 'LEFT JOIN coord_identities AS target ON target.rid = @rid';
+const TARGET_ELIGIBLE = { error: 'target_ineligible', sql: "target.status = 'active' AND NOT EXISTS (SELECT 1 "
+  + 'FROM coord_restrictions WHERE rid = target.rid AND kind = @scope_kind)' };
+
+// The roles a role code may grant (COORD §4.3). No executor code until the executor endpoints are specified (O8).
+const CODE_ROLES = Object.freeze(['steward', 'reviewer']);
+
 // One issuance: a fresh code and id, then one protected change whose event names the code; its effect inserts the code
-// row from the event, and a post-condition ties the stored row to this event, digest, type and lifetime.
+// row from the event, and a post-condition ties the stored row to this event, digest, type and lifetime, with any
+// further post-conditions the issuance adds.
 async function issue(binding, spec) {
-  const { action, by, scope, type, nonce, params = {}, values = {}, from = [], event = {}, checks } = spec;
+  const { action, by, scope, type, nonce, params = {}, values = {}, from = [], event = {}, checks, post = [] } = spec;
   let code;
   try { code = await newCode(type); } catch { return unavailable(); }
   const codeId = newId('c');
@@ -59,7 +70,7 @@ async function issue(binding, spec) {
       + `ev.grant_id, ev.id, ev.at, ev.at + @ttl, 'outstanding' FROM ${CURRENT}` }],
     post: ['EXISTS (SELECT 1 FROM coord_codes AS c JOIN coord_events AS ev ON c.issue_event = ev.id '
       + 'WHERE ev.key = @key AND ev.attempt = @attempt AND c.id = ev.code_id AND c.digest = @digest '
-      + `AND c.type = '${type}' AND c.state = 'outstanding' AND c.expires_at = ev.at + @ttl)`],
+      + `AND c.type = '${type}' AND c.state = 'outstanding' AND c.expires_at = ev.at + @ttl)`, ...post],
   });
   if (result.outcome === 'replayed') return answered(result, { replay: true, code_id: result.event.code_id });
   if (result.outcome !== 'applied') return answered(result);
@@ -91,11 +102,9 @@ export async function issueBootstrapCode(binding, env, secret, input) {
   return issue(binding, {
     action: 'bootstrap_issue', by: BOOTSTRAP, scope: { scope: 'kind', kind: input.kind }, type: 'bootstrap',
     nonce: input.nonce, params: { rid: input.rid }, values: { rid: input.rid, quota: COORD.quota.bootstrapPerKind },
-    from: ['LEFT JOIN coord_identities AS target ON target.rid = @rid'],
+    from: [TARGET],
     event: { subject: 'target.rid', role: "'steward'" },
-    checks: [UNINITIALIZED,
-      { error: 'target_ineligible', sql: "target.status = 'active' AND NOT EXISTS (SELECT 1 FROM coord_restrictions "
-        + 'WHERE rid = target.rid AND kind = @scope_kind)' },
+    checks: [UNINITIALIZED, TARGET_ELIGIBLE,
       { error: 'code_quota', sql: `${outstanding("kind = @scope_kind AND type = 'bootstrap'")} < @quota` }],
   });
 }
@@ -112,6 +121,40 @@ export async function issueStewardEnrollmentCode(binding, cred, input) {
     from: [STEWARD], event: { grant_id: 'issuer.grant_id' },
     checks: [IS_STEWARD, { error: 'code_quota',
       sql: `${outstanding("issuer_grant = issuer.grant_id AND type = 'enrollment'")} < @quota` }],
+  });
+}
+
+// An effective steward of an initialized kind issues a role code through their steward grant (§4.3, §4.5, §8.2; D4,
+// D11), bound to one existing identity (rid), one role and the kind, for 72 hours. Refusals after the runner's, in
+// order: not_steward (also on a replay); target_self (never to oneself); target_ineligible (unknown, not active, or
+// restricted in the kind); role_held (a live grant of the role in the kind); code_outstanding (a role code for the same
+// identity, role and kind is outstanding, from any issuer, expired or not: COORD §4.5 allows one, rolePerTarget);
+// code_quota (rolePerGrant outstanding role codes through this grant, expired or not); id_collision. Before the store:
+// bad_request, then role_unsupported (anything but steward and reviewer). cred: from credential(). input: {kind, rid,
+// role, nonce}. External on success: {ok, replay, code_id} and, the first time only, code and expires_at.
+export async function issueRoleCode(binding, cred, input) {
+  const { kind, rid, role, nonce } = input ?? {};
+  if (!validKind(kind) || !isId('r', rid) || parseNonce(nonce) === null) return refusal('bad_request');
+  if (!CODE_ROLES.includes(role)) return refusal('role_unsupported');
+  return issue(binding, {
+    action: 'code_issue', by: actorCheck(cred, { scope: 'kind', kind }), type: 'role', nonce,
+    params: { rid, role },
+    values: { rid, role, quota: COORD.quota.rolePerGrant, per_target: COORD.quota.rolePerTarget },
+    from: [STEWARD, TARGET], event: { subject: 'target.rid', role: '@role', grant_id: 'issuer.grant_id' },
+    checks: [IS_STEWARD,
+      { error: 'target_self', sql: '@rid IS NOT @actor_rid' },
+      TARGET_ELIGIBLE,
+      { error: 'role_held', sql: 'NOT EXISTS (SELECT 1 FROM coord_roles WHERE rid = @rid AND role = @role '
+        + 'AND kind = @scope_kind AND ended_at IS NULL)' },
+      { error: 'code_outstanding',
+        sql: `${outstanding("type = 'role' AND rid = @rid AND role = @role AND kind = @scope_kind")} < @per_target` },
+      { error: 'code_quota', sql: `${outstanding("issuer_grant = issuer.grant_id AND type = 'role'")} < @quota` }],
+    // The stored code is bound to the requested identity, role and kind, through the caller's effective steward grant.
+    post: ['EXISTS (SELECT 1 FROM coord_codes AS c JOIN coord_events AS ev ON c.issue_event = ev.id '
+      + 'JOIN coord_effective_roles AS steward ON steward.grant_id = c.issuer_grant '
+      + 'WHERE ev.key = @key AND ev.attempt = @attempt AND c.rid = @rid AND c.role = @role AND c.kind = @scope_kind '
+      + "AND c.rid IS NOT @actor_rid AND steward.rid = @actor_rid AND steward.role = 'steward' "
+      + 'AND steward.kind = @scope_kind)'],
   });
 }
 
@@ -143,8 +186,10 @@ export async function cancelOperatorCode(binding, env, secret, input) {
     nonce: input.nonce, codeId: input.code_id, issuer: 'NULL' });
 }
 
-// An effective steward of the kind cancels any steward's code of the kind (§4.3, D5). cred: from credential().
-// input: {kind, code_id, nonce}. External as above.
+// An effective steward of the kind cancels any steward's code of the kind, enrollment or role, outstanding, expired or
+// not (§4.3, D5). Nothing cancels codes automatically: a code issued through a grant that has since ended stays
+// outstanding, never redeems, and still counts towards its target's code_outstanding until it is cancelled.
+// cred: from credential(). input: {kind, code_id, nonce}. External as above.
 export async function cancelStewardCode(binding, cred, input) {
   const { kind, code_id: codeId, nonce } = input ?? {};
   if (!validKind(kind) || !isId('c', codeId) || parseNonce(nonce) === null) return refusal('bad_request');

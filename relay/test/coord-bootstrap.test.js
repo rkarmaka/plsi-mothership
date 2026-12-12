@@ -295,7 +295,8 @@ test('BR1 redemption initializes the kind for good: one event, the initializatio
   d1.control.now = T0 + 60;
   const before = { events: count(d1, 'coord_events'), identities: count(d1, 'coord_identities') };
   const out = await redeem(d1, b.code);
-  assert.deepEqual(out.external, { ok: true, replay: false, kind: KIND_A, role: 'steward' });
+  // The answer names the steward grant it created: the one stored grant.
+  assert.deepEqual(out.external, { ok: true, replay: false, kind: KIND_A, role: 'steward', grant_id: get(d1, 'SELECT id FROM coord_roles').id });
   const ev = out.internal.event;
   assert.deepEqual({ ...ev, id: null, grant_id: null }, { id: null, at: T0 + 60, actor: A, subject: A, kind: KIND_A, role: 'steward',
     code_id: b.code_id, grant_id: null });
@@ -391,7 +392,8 @@ test('BR4 the identical redemption again is answered from its event while the re
   const again = await redeemBootstrapCode(d1, await cred(), input);
   assert.equal(again.internal.outcome, 'replayed');
   assert.deepEqual(again.internal.event, first.internal.event);
-  assert.deepEqual(again.external, { ok: true, replay: true, kind: KIND_A, role: 'steward' });
+  assert.deepEqual(again.external, { ok: true, replay: true, kind: KIND_A, role: 'steward', grant_id: first.external.grant_id });
+  assert.equal(first.external.grant_id, get(d1, 'SELECT id FROM coord_roles').id);
   assert.equal(count(d1, 'coord_roles'), 1);
   assert.equal(count(d1, 'coord_events'), 2);
   // The same nonce with anything else changed is request_reused, whoever sends it.
@@ -432,9 +434,10 @@ test('BL1 lost responses: the identical request reconciles each operator change 
   // The bootstrap code's text was lost with its response: the operator cancels it and issues another (D5).
   assert.equal((await opCancel(d1, { code_id: boot.external.code_id })).internal.outcome, 'applied');
   const fresh = (await opBoot(d1)).external;
-  await reconcile(async (b, n) => redeemBootstrapCode(b, await cred(), { kind: KIND_A, code: fresh.code, nonce: n }),
-    ['kind', 'ok', 'replay', 'role']);
+  const redeemed = await reconcile(async (b, n) => redeemBootstrapCode(b, await cred(), { kind: KIND_A, code: fresh.code, nonce: n }),
+    ['grant_id', 'kind', 'ok', 'replay', 'role']);
   assert.equal(count(d1, 'coord_roles'), 1);
+  assert.equal(redeemed.external.grant_id, get(d1, 'SELECT id FROM coord_roles').id); // the grant the lost redemption made
   assert.equal(count(d1, 'coord_kind_init'), 1);
   // Never sent: the identical request applies, once.
   const w = world();
