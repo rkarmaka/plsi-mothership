@@ -25,6 +25,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `canon.js` | canon-v1 canonical JSON and `sha256:` hashes of COORD documents (`contracts/canon-v1/`); no route uses it yet |
 | `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
+| `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check and the actor check for a guard; no route uses it yet |
 
 ## Parking and forwarding
 
@@ -45,6 +46,16 @@ as in WIRE §4. The Turnstile widget must list the relay's hostname.
 
 The D1 binding `COORD_DB` is not in `wrangler.toml`: no D1 database is bound or verified yet (COORD §15, gates P1 and
 P2). Without it every `/coord/*` path answers 503 `coord_not_configured`; WIRE routes never read it.
+
+`RESEARCH_TOKEN_SECRET` (research credentials, COORD §3.3) is set in no environment yet; nothing needs it until a
+route uses research credentials. When it is set, it is 32 to 64 bytes from a cryptographically secure generator,
+written as lowercase hex (`openssl rand -hex 32`), and the HMAC key is the decoded bytes. The worker checks the format
+only: it cannot tell whether the bytes were drawn at random. It must be a new value. The worker refuses one that shares
+key material with `TOKEN_HMAC_SECRET`, `ADMIN_KEY`, `INTAKE_KEY`, `MOTHERSHIP_SENDER_KEY` or `TURNSTILE_SECRET_KEY`,
+compared as HMAC uses a key and in the UTF-8, hex and base64 readings of their text. Missing, malformed or reused, it
+makes research authentication answer 503 `coord_not_configured`. Never echo or log it. Changing it invalidates every
+research credential at once and, with no recovery (COORD §9.3), ends every identity's access: a response to
+compromise only.
 
 ## Coordination store
 
@@ -81,6 +92,103 @@ Outstanding before any protected mutation endpoint is exposed: reconciling a los
 and on batch size; a correctness review of each operation's guard SQL; the result shape and `changes` counts of
 deployed D1; atomicity of concurrent batches on deployed D1; a check of the bundled worker (`npm run upload`); and
 Cloudflare gates P1 and P2 (COORD §15).
+
+## Research identity
+
+Migration 0002 (schema version 2) adds `coord_identities` (`rid`, `handle`, `tv`, `status`, `created_at`) and
+`coord_restrictions` (`rid`, `kind`, `reason`, `since`; a restriction is in force while its row exists). A research id
+is `r_` and 32 lowercase hex digits (COORD §3.1), a handle `[a-z0-9_-]{3,32}`, `tv` the current credential version (1
+to 15 digits), `status` one of `active`, `suspended` and `revoked`. No credential is stored, and no column holds an
+install id, pid, pseudonym or email address. Nothing creates an identity, a restriction or a credential yet: there is
+no enrollment, bootstrap, rotation, revocation, suspension, restriction or `whoami` endpoint.
+
+`research-auth.js`:
+
+- `credential(request, env)`: reads `Authorization: Bearer plsr1.<b64url("<rid>:<tv>")>.<b64url(sig)>`, where
+  `sig = HMAC-SHA256(key, "v1r:<rid>:<tv>")`, and returns a frozen `{rid, tv}` or an error Response. It checks the
+  signature only and never reads the store. Both parts are unpadded base64url in their one spelling, so a second
+  spelling of the same bytes is refused. The payload is exactly `<rid>:<tv>`, with no leading zero. The length bounds
+  follow from `RID_BYTES` and `TV_MAX`, and the CHECKs in 0002 must agree with them. The signature is compared with
+  `same()`. There is no expiry.
+- `identity(cred, scope, COORD_DB)`: the read-time check. One batch reads the schema versions, the identity and, in a
+  kind scope, its restriction there. It returns a frozen `{rid, handle, tv, status}`, which is not a credential and
+  authorizes no change.
+- `actorCheck(cred, scope)`: returns a frozen `{sql, values, bind}` for a guard. The guard holds when the credential's
+  `tv` is the stored one, the identity is `active` and, in a kind scope, it is not restricted in that kind. Its values
+  are named `actor_*`. `bind(own)` adds them to the operation's values and refuses any own value with that prefix.
+- The scope is always explicit: `{scope: 'identity'}` (kind restrictions do not apply) or `{scope: 'kind', kind}`,
+  with `kind` in the `coord_restrictions.kind` format. A missing, unknown or contradictory scope throws. So does any
+  credential not made by `credential()`: a copy, a read result or an object from a request.
+
+`actorCheck` is the identity part of COORD §3.4 (steps 1 and 2) and nothing more. Each protected operation must still
+add role authority (step 3), its own guards (step 4), the exact-schema condition inside its transaction and its audit
+event. An identity-scope check authorizes no operation on its own.
+
+Failures, in order of precedence (no refusal names an id, handle, reason, token, secret or store message):
+
+| # | Condition | Answer | Store read |
+|---|---|---|---|
+| 1 | `RESEARCH_TOKEN_SECRET` missing, malformed or reused | 503 `coord_not_configured` | no |
+| 2 | no credential, a wrong form or a second spelling | 401 `unauthorized` | no |
+| 3 | the crypto implementation fails (here or while checking the secret) | 503 `coord_unavailable` | no |
+| 4 | a wrong signature | 401 `unauthorized` | no |
+| 5 | the store fails or answers something unreadable | 503 `coord_unavailable` | yes |
+| 6 | the recorded schema versions are not exactly 1..`SCHEMA_VERSION` | 503 `coord_schema_mismatch` | yes |
+| 7 | an unknown identity, or a `tv` above the stored one | 401 `unauthorized` | yes |
+| 8 | a `tv` below the stored one (says nothing of the current state) | 401 `credential_outdated` | yes |
+| 9 | revoked | 401 `identity_revoked` | yes |
+| 10 | suspended | 403 `identity_suspended` | yes |
+| 11 | a kind scope, restricted in that kind | 403 `identity_restricted` | yes |
+
+The triggers in 0002 keep application SQL from:
+- deleting an identity;
+- changing its `rid` or `handle`;
+- moving it out of `revoked`;
+- changing `tv` to anything but `tv + 1`. An update that keeps `tv` is allowed.
+
+With `recursive_triggers` off (SQLite's default), the REPLACE conflict resolution deletes a row without firing its
+DELETE trigger. `INSERT OR REPLACE` would therefore get round the other rules. The insert trigger closes that gap: it
+refuses any row whose `rid` or `handle` is already taken, before conflict resolution runs. As a result, a duplicate
+insert is an error even with `OR IGNORE` or `ON CONFLICT DO NOTHING`.
+
+These are integrity rules, not an authorization boundary: anyone with write access to the database can drop them. The
+evidence is node:sqlite only (`test/research-auth.test.js`, T2 to T5). Still unverified, pending gate P1:
+- D1's trigger support;
+- its `recursive_triggers` and `foreign_keys` settings;
+- how wrangler applies a migration that holds trigger bodies.
+
+Outstanding before research credentials guard any change, in addition to the list above:
+- **Restores.** Restoring an older database (for example with D1 Time Travel) brings back credentials invalidated
+  since the restore point, and undoes suspensions, revocations and restrictions. A restore needs its own reviewed
+  security procedure (O10), and restored state must not silently bring back authority that was invalidated.
+- **Secret changes.** Changing `RESEARCH_TOKEN_SECRET` invalidates every research credential, and there is no
+  ordinary credential recovery (COORD §9.3).
+- **Stolen credentials.** Credentials do not expire, so a stolen one keeps working until the identity rotates (not
+  built), is suspended or is revoked.
+- **Audit.** It arrives with the first protected change (COORD §10); its event id scheme is not approved.
+- **Evidence.** The tests ran on node:sqlite and Node's WebCrypto only. Nothing here ran on workerd: the local workerd
+  runs of Investigation 03 covered its prototype, not this code. Deployed D1 is unverified (P1, P2).
+
+Requirements carried into 008C (enrollment and later). None of them is implemented here:
+- **Duplicates are errors.** Inserting an identity whose `rid` or `handle` is already taken raises an error, even with
+  `INSERT OR IGNORE` or `ON CONFLICT DO NOTHING`. Enrollment must check that the id and the handle are free inside its
+  authoritative transaction, and must not rely on a silent no-op.
+- **Kinds.** A kind identifier is only format-checked here. Kind-scoped operations need an explicit registry of
+  supported kinds (O1).
+- **Credential generation** follows COORD §3.1 as amended: `r_` and 16 bytes from a cryptographically secure
+  generator, in lowercase hex. A rid generator and token minting arrive with enrollment.
+- **Guards.** Every protected mutation carries all of these inside its one transaction:
+  - `actorCheck` with the operation's true scope. An identity scope skips kind restrictions, so choosing it for a
+    kind operation would bypass them;
+  - role authority;
+  - its scope and operation guards;
+  - the exact-schema condition.
+
+  Its `actor_*` values come only from `bind()`. `stmt()` does not know about the reservation, so code does not stop
+  values built by hand; review must catch them.
+- **Audit.** Each protected mutation writes its audit event in the same transaction, so both commit or neither does.
+- **Lost responses.** Reconciliation of lost responses (COORD §9.4, §9.5; O11, O12) must be settled before enrollment
+  or bootstrap is exposed.
 
 ## Limits
 

@@ -40,10 +40,10 @@ test('C1 without COORD_DB every coordination path is 503 coord_not_configured; o
 
 test('C2 GET /coord/info on a migrated store: 200 with ok, coord_version and schema_version only', async () => {
   assert.equal(COORD_VERSION, 1);
-  assert.equal(SCHEMA_VERSION, 1);
+  assert.equal(SCHEMA_VERSION, 2);
   const env = fakeEnv({ COORD_DB: fakeD1() });
   for (const path of ['/coord/info', '/coord/info/']) {
-    await expectJson(await call(env, 'GET', path), 200, { ok: true, coord_version: 1, schema_version: 1 });
+    await expectJson(await call(env, 'GET', path), 200, { ok: true, coord_version: 1, schema_version: 2 });
   }
   await notAllowed(env);
 });
@@ -51,26 +51,27 @@ test('C2 GET /coord/info on a migrated store: 200 with ok, coord_version and sch
 test('C3 /coord/info reads no credential and needs no KV: every Authorization header gets the same answer', async () => {
   const env = fakeEnv({ COORD_DB: fakeD1() });
   for (const token of [installToken(), professionalToken(), ADMIN, INTAKE, 'not-a-token']) {
-    await expectJson(await call(env, 'GET', '/coord/info', { token }), 200, { ok: true, coord_version: 1, schema_version: 1 });
+    await expectJson(await call(env, 'GET', '/coord/info', { token }), 200, { ok: true, coord_version: 1, schema_version: 2 });
   }
   assert.equal(env.RELAY_KV.data.size, 0);
   const noKv = fakeEnv({ RELAY_KV: undefined, COORD_DB: fakeD1() });
-  await expectJson(await call(noKv, 'GET', '/coord/info'), 200, { ok: true, coord_version: 1, schema_version: 1 });
+  await expectJson(await call(noKv, 'GET', '/coord/info'), 200, { ok: true, coord_version: 1, schema_version: 2 });
 });
 
 test('C4 an empty, incomplete, newer or otherwise inconsistent version history is 503 coord_schema_mismatch', async () => {
   const d1 = fakeD1();
   const env = fakeEnv({ COORD_DB: d1 });
-  for (const list of [[], [2], [1, 2], [2, 3], [1, 3], [5]]) {
+  for (const list of [[], [1], [2], [1, 2, 3], [2, 3], [1, 3], [5]]) {
     versions(d1, list);
     await expectJson(await call(env, 'GET', '/coord/info'), 503, refusal('coord_schema_mismatch'));
   }
-  versions(d1, [1]);
+  versions(d1, [1, 2]);
   assert.equal((await call(env, 'GET', '/coord/info')).status, 200);
 });
 
 test('C5 schemaConsistent needs exactly 1..expected, not only the highest version', () => {
-  assert.ok(schemaConsistent([1]));
+  assert.ok(schemaConsistent([1], 1));
+  assert.ok(schemaConsistent([1, 2])); // SCHEMA_VERSION
   assert.ok(schemaConsistent([1, 2, 3], 3));
   for (const [list, expected] of [[[], 1], [[2], 1], [[1, 2], 1], [[1, 1], 1], [['1'], 1], [[1.0001], 1], [[null], 1],
     [[1, 3], 3], [[2, 3], 3], [[1, 2], 3], [[1, 2, 3, 4], 3], [[3], 3], [[1, 3, 3], 3], [[0, 1, 2], 3]]) {
@@ -168,8 +169,9 @@ test('C10 migrations: 0001 onwards with no gap, the last is SCHEMA_VERSION, and 
   assert.deepEqual(d1.raw.prepare('SELECT version FROM coord_schema ORDER BY version').all().map((r) => r.version),
     Array.from({ length: SCHEMA_VERSION }, (_, i) => i + 1));
   const tables = d1.raw.prepare(`SELECT name, strict FROM pragma_table_list
-    WHERE schema = 'main' AND name NOT LIKE 'sqlite_%'`).all();
-  assert.deepEqual(tables.map((t) => [t.name, t.strict]), [['coord_schema', 1]]);
+    WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all();
+  assert.deepEqual(tables.map((t) => [t.name, t.strict]),
+    [['coord_identities', 1], ['coord_restrictions', 1], ['coord_schema', 1]]);
   const insert = d1.raw.prepare('INSERT INTO coord_schema (version) VALUES (?1)');
   for (const bad of [0, -1, 'x', 1.5, 1]) assert.throws(() => insert.run(bad)); // 1: already recorded
 });
@@ -182,6 +184,14 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
     const imports = [...source(f).matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]);
     assert.ok(imports.every((m) => ['http.js', 'sign.js', 'coord-store.js'].includes(m)), f);
     assert.doesNotMatch(source(f), /console\.|\bfetch\(|RELAY_KV|headers\.get|bearer/, f);
+  }
+  // research-auth.js reads the bearer header, but shares no token code, KV revocation or admin key check with WIRE.
+  const auth = source('research-auth.js');
+  const authImports = [...auth.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]);
+  assert.deepEqual(authImports.sort(), ['coord-store.js', 'coord.js', 'http.js', 'sign.js']);
+  assert.doesNotMatch(auth, /console\.|\bfetch\(|RELAY_KV|[`'"]revoked:|\bhmac\(|unb64url/);
+  for (const f of readdirSync(dir).filter((x) => x !== 'research-auth.js')) {
+    assert.doesNotMatch(source(f), /research-auth|RESEARCH_TOKEN_SECRET|plsr1/, f); // on no route yet
   }
   const walk = (url) => readdirSync(url).flatMap((f) => {
     const child = new URL(f, url);

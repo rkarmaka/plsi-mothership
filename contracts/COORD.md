@@ -94,9 +94,10 @@ These are carried from §1 of the Consolidation 06 proposal, except where noted.
 
 ### 3.1 Separation [POLICY]
 
-A research identity is a research id (`r_` followed by 24 hex digits; random, minted by the relay, never reused) with
-a unique handle. The handle format stays as the Consolidation 06 proposal gives it: `[a-z0-9_-]{3,32}`, never an
-email address or instance name.
+A research identity is a research id (`r_` followed by 32 lowercase hex digits, 34 characters in all, encoding 16
+cryptographically random bytes; minted by the relay, never reused) with a unique handle. The handle format stays as
+the Consolidation 06 proposal gives it: `[a-z0-9_-]{3,32}`, never an email address or instance name. The id length
+was amended on 2026-12-11 from 24 hex digits (96 bits), before any identity existed.
 
 A research identity is separate from every health and installation identity. It is never derived from, sent with or
 stored beside `install_id`, the contributor pseudonym or the professional `pid`.

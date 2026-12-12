@@ -4,7 +4,7 @@ import { fail, json } from './http.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
 
 export const COORD_VERSION = 1;
-export const SCHEMA_VERSION = 1; // the number of the last file in relay/migrations/
+export const SCHEMA_VERSION = 2; // the number of the last file in relay/migrations/
 
 // The applied versions must be exactly 1..expected: none missing, none newer, none twice.
 export const schemaConsistent = (versions, expected = SCHEMA_VERSION) => versions.length === expected
