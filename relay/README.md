@@ -25,12 +25,15 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `canon.js` | canon-v1 canonical JSON and `sha256:` hashes of COORD documents (`contracts/canon-v1/`); no route uses it yet |
 | `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
-| `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check and the actor check for a guard; no route uses it yet |
+| `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard and the minter for enrollment; no route uses it yet |
 | `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET` and `COORD_BOOTSTRAP_SECRET`, their format and that they share no key material |
 | `coord-ids.js` | random `r_`, `e_`, `g_` and `c_` ids |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
 | `coord-authority.js` | SQL conditions over `coord_effective_roles`: role held, grant effective, last steward (COORD §4.4, §5) |
-| `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1); no route uses it yet |
+| `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1); `answered()`: an operation's internal result and its external answer; no route uses it yet |
+| `coord-bootstrap.js` | the bootstrap secret check and mode B redemption (COORD §6); no route uses it yet |
+| `coord-issue.js` | issuing and cancelling enrollment and bootstrap codes, by the operator or a kind steward (COORD §4.3, §8); no route uses it yet |
+| `coord-enroll.js` | enrollment and its commit-reveal recovery (COORD §8.2, §9.4); no route uses it yet |
 
 ## Parking and forwarding
 
@@ -62,10 +65,11 @@ compared as HMAC uses a key and in the UTF-8, hex and base64 readings of their t
 `coord_not_configured`. Never echo or log it. Changing it invalidates every research credential at once and, with no
 recovery (COORD §9.3), ends every identity's access: a response to compromise only.
 
-`COORD_BOOTSTRAP_SECRET` (the operator's bootstrap secret, COORD §6) is set in no environment either, and no code uses
-it yet (bootstrap is 008C.2). It has the same format and the same rule: `coord-keys.js` refuses it when it shares key
-material with `RESEARCH_TOKEN_SECRET` or a WIRE secret, either way round. It grants no scientific authority: it issues
-and cancels operator codes only.
+`COORD_BOOTSTRAP_SECRET` (the operator's bootstrap secret, COORD §6) is set in no environment either. Only
+`coord-bootstrap.js` reads it, and no route reaches that module. It has the same format and the same rule: `coord-keys.js`
+refuses it when it shares key material with `RESEARCH_TOKEN_SECRET` or a WIRE secret, either way round, and then every
+operator operation answers `coord_not_configured`. It grants no scientific authority: it issues and cancels operator
+codes only.
 
 ## Coordination store
 
@@ -102,7 +106,7 @@ and act again. The guard table should hold `attempt` as `NOT NULL UNIQUE`.
 Outstanding before any protected mutation endpoint is exposed: a correctness review of each operation's guard SQL;
 the result shape and `changes` counts of deployed D1; atomicity of concurrent batches on deployed D1; a check of the
 bundled worker (`npm run upload`); and Cloudflare gates P1 and P2 (COORD §15). Lost-response reconciliation and the
-value and batch limits now exist locally (below); enrollment recovery is 008C.2.
+value and batch limits now exist locally (below), and so does enrollment recovery (008C.2).
 
 ## Research identity
 
@@ -110,8 +114,9 @@ Migration 0002 (schema version 2) adds `coord_identities` (`rid`, `handle`, `tv`
 `coord_restrictions` (`rid`, `kind`, `reason`, `since`; a restriction is in force while its row exists). A research id
 is `r_` and 32 lowercase hex digits (COORD §3.1), a handle `[a-z0-9_-]{3,32}`, `tv` the current credential version (1
 to 15 digits), `status` one of `active`, `suspended` and `revoked`. No credential is stored, and no column holds an
-install id, pid, pseudonym or email address. Nothing creates an identity, a restriction or a credential yet: there is
-no enrollment, bootstrap, rotation, revocation, suspension, restriction or `whoami` endpoint.
+install id, pid, pseudonym or email address. Only enrollment (`coord-enroll.js`, 008C.2) creates an identity and
+mints its credential, and no route reaches it. There is no enrollment, bootstrap, rotation, revocation, suspension,
+restriction or `whoami` endpoint.
 
 `research-auth.js`:
 
@@ -182,7 +187,7 @@ Outstanding before research credentials guard any change, in addition to the lis
 
 Requirements carried into 008C (enrollment and later), as 008B.2 recorded them. 008C.1 (below) supplies the kind
 registry, the protected-change runner (guards, the exact-schema condition, the audit event) and lost-response
-reconciliation for ordinary changes; enrollment and bootstrap (008C.2) still have to meet each of them:
+reconciliation for ordinary changes; enrollment and bootstrap (008C.2, below) meet each of them:
 - **Duplicates are errors.** Inserting an identity whose `rid` or `handle` is already taken raises an error, even with
   `INSERT OR IGNORE` or `ON CONFLICT DO NOTHING`. Enrollment must check that the id and the handle are free inside its
   authoritative transaction, and must not rely on a silent no-op.
@@ -207,8 +212,8 @@ reconciliation for ordinary changes; enrollment and bootstrap (008C.2) still hav
 
 Migration 0003 (schema version 3) adds the registries, the code and grant records, the audit events and the runner's
 assertion view. It registers no kind: each kind arrives in its own reviewed migration (COORD §4.1, D1). Nothing here
-is on a route, and there is still no bootstrap, enrollment, issuance, redemption, revocation or renunciation (008C.2,
-008C.3).
+is on a route. Bootstrap, enrollment and code issuance are 008C.2 (below); role redemption, revocation and
+renunciation are 008C.3.
 
 | Object | Holds |
 |---|---|
@@ -276,7 +281,7 @@ across the statements of a D1 batch, that `unixepoch()` never decreases between 
 Concurrent redemptions, bootstraps and last-steward removals need P2.
 
 Requirements carried forward:
-- **008C.2 (bootstrap, enrollment, recovery):** the commit-reveal recovery of COORD §9.4, on the event's
+- **008C.2 (bootstrap, enrollment, recovery), met in the next section:** the commit-reveal recovery of COORD §9.4, on the event's
   `commitment`, writing nothing; an identical initial enrollment answered as committed, with no credential or research
   id; operator codes refused once their kind is initialized; any Authorization header refused on enrollment; the
   effect orders initialization, grant, code (bootstrap) and identity, code (enrollment); refusals that let no
@@ -307,6 +312,172 @@ Requirements carried forward:
   `BOOTSTRAP`.
 - **Retention:** events are append-only. Deleting one would let its identical request apply again, so a retention
   design must keep request keys and fingerprints for as long as replays are answered.
+
+## Bootstrap, enrollment and recovery (008C.2)
+
+The operations below run on the 008C.1 runner. They add no migration, table or route. Each takes the `COORD_DB`
+binding and returns `{internal, external}` (`answered()` in `coord-op.js`).
+- `internal` is the outcome and its event (ids, actor, subject), for the relay only. It never holds a code, a nonce or a
+  credential.
+- `external` is what the caller may be told: `{ok: true, ...}` with the fields listed below, or `{ok: false, error}` with
+  a fixed code.
+
+The other errors:
+- `outcome_unknown`: send the identical request again, never with a new nonce;
+- `coord_inconsistent`: a committed inconsistency, never retried;
+- `coord_unavailable`: the crypto failed and nothing was sent.
+
+HTTP paths, request fields and statuses are decided at the endpoint stage (COORD O2).
+
+| Operation | Principal, action, scope | Checks in the transaction, in order, after the runner's | Effects | Success answer |
+|---|---|---|---|---|
+| `issueOperatorEnrollmentCode(db, env, secret, {kind, nonce})` | bootstrap secret, `bootstrap_issue`, kind | `kind_initialized`; `code_quota` (3 outstanding operator enrollment codes per kind); `id_collision` | the code, for 7 days | `replay` and `code_id`; `code` and `expires_at` the first time only |
+| `issueBootstrapCode(db, env, secret, {kind, rid, nonce})` | bootstrap secret, `bootstrap_issue`, kind | `kind_initialized`; `target_ineligible` (the identity is unknown, not active, or restricted in the kind); `code_quota` (3 bootstrap codes per kind); `id_collision` | the code, bound to `rid` as steward, for 24 hours | as above |
+| `cancelOperatorCode(db, env, secret, {kind, code_id, nonce})` | bootstrap secret, `bootstrap_cancel`, kind | `code_not_found` (no operator code with this id in the kind); `code_closed` | the code cancelled | `replay`, `code_id` |
+| `issueStewardEnrollmentCode(db, cred, {kind, nonce})` | credential, `code_issue`, kind | `not_steward` (also on a replay); `code_quota` (10 outstanding per steward grant); `id_collision` | the code, recorded against the steward's grant | as for issuance |
+| `cancelStewardCode(db, cred, {kind, code_id, nonce})` | credential, `code_cancel`, kind | `not_steward` (also on a replay); `code_not_found` (no steward code with this id in the kind); `code_closed` | the code cancelled | `replay`, `code_id` |
+| `redeemBootstrapCode(db, cred, {kind, code, nonce})` | credential, `bootstrap_redeem`, kind | `code_invalid` (no outstanding, unexpired bootstrap code of the kind bound to the caller); `kind_initialized`; `id_collision` | the initialization, the steward grant, the code redeemed | `replay`, `kind`, `role` |
+| `enroll(db, env, headers, {code, handle, commitment, nonce})` | `ENROLLMENT`, `enroll`, identity | `code_invalid` (unknown, closed or expired, or its issuer no longer eligible); `handle_taken`; `id_collision` | the identity (version 1, active), the code redeemed | `replay: false`, `rid`, `handle`, `credential`; or `replay: true` alone |
+| `recoverEnrollment(db, env, headers, {code, handle, recovery})` | none: a read | `recovery_unavailable`, the same for every ineligible request | none | `rid`, `credential` |
+
+The runner's refusals come first: `coord_schema_mismatch`, `kind_unsupported`, the actor's refusals and
+`request_reused`. Before the store, an operation also refuses:
+- `bad_request`: a malformed kind, nonce, research id, code id, handle or commitment;
+- `unauthorized`, `coord_not_configured` or `coord_unavailable` from the bootstrap secret, which is checked before the
+  request's form;
+- `credential_not_allowed`: an enrollment or recovery request that carries any Authorization header. This is checked
+  before anything else, and the header's value is never read;
+- `code_invalid` (`recovery_unavailable` for recovery): a code text that is malformed or of another type.
+
+**The bootstrap secret.** `bootstrapRefusal(env, presented)` takes the key from `coordKey()`, so a missing, malformed
+or reused secret fails closed for every presented value. It compares the SHA-256 digests of the presented and the
+configured text with `same()`, which reveals neither the secret's bytes nor its length. It refuses a non-string, or a
+text over 256 characters, without hashing it.
+
+Only `coord-issue.js` acts as `BOOTSTRAP`, and each of its operator operations checks the secret first (test BZ1). The
+secret never redeems a code, never acts as a research credential and opens no WIRE route (BA4).
+
+**Issuance.**
+- The code text is drawn before the batch. It leaves only in the answer of the change that stored its digest under that
+  id.
+- The identical request after a commit (a lost response) is answered with the code id only. This needs the issuer still
+  authenticated and, for a steward, still an effective steward of the kind, with a current credential and unrestricted
+  there. The operator's identical request is still answered after the kind is initialized, with only the code id and
+  `replay`, because the operator may still cancel that code.
+- The text is not stored and never drawn again, so a lost code is cancelled and a new one issued: two operations (D5).
+- Quotas count outstanding codes, and an expired code stays outstanding: it never redeems, but it keeps consuming its
+  issuer's quota until the issuer cancels it. Nothing expires or cancels codes automatically. The reason: a refusing
+  guard stores no clock, so a guard compares the clock only as an upper bound. A count of unexpired codes falls as time
+  passes, so it could flip between the guard and its diagnosis.
+- An issuer can cancel only a code whose id it holds. A read that lists an issuer's outstanding codes must therefore
+  exist before any issuance endpoint is exposed. It is not built.
+
+**A kind's first steward (mode B).**
+1. The operator issues an enrollment code for a registered kind that is not yet initialized.
+2. The person enrolls and receives one identity with no role, and its credential.
+3. Out of band, the operator verifies that the person controls that identity and its credential. The relay makes no
+   identity-verification claim.
+4. The operator issues a bootstrap code bound to that research id.
+5. The person redeems it with their own credential. One transaction writes the event, the kind's initialization and the
+   steward grant, then closes the code. Post-conditions check that:
+   - the initialization, the grant and the closing all name this event;
+   - the grant counts as effective authority;
+   - the kind holds exactly one grant.
+6. Initialization is permanent. A competing or repeated redemption is refused as `kind_initialized` or `code_invalid`,
+   and its code stays outstanding. The identical request is answered from its event.
+
+Initialization does not cancel outstanding operator codes. They can never be redeemed, and the operator may still
+cancel them.
+
+**Enrollment.** The research id is drawn and its credential minted before the batch. An unusable
+`RESEARCH_TOKEN_SECRET` therefore refuses (`coord_not_configured`) before anything is sent. The guard checks, against
+the stored state:
+- the code, found by its digest: outstanding, before `expires_at`, and its issuer still eligible (an operator code's
+  kind still uninitialized; a steward code's grant still effective);
+- the handle and the research id, both free.
+
+The identity is inserted before the code closes. The code-closing rule only checks that some identity with the event's
+subject exists, so a post-condition also requires that:
+- the identity named by this attempt's event was created by that event, with the requested handle, at version 1 and
+  active;
+- the new identity holds no grant and initialized no kind.
+
+After commit, the credential leaves only if the event's actor and subject are the drawn research id. Otherwise the
+answer is `coord_inconsistent`.
+
+Two more rules:
+- a commitment made from the request nonce itself is refused (`bad_request`), since that nonce is sent in the clear and
+  would reveal the recovery nonce;
+- every code failure is one refusal, `code_invalid`, checked before the handle, so a caller without a valid code learns
+  nothing about codes, handles or identities.
+
+**Recovery and lost responses.** The identical enrollment request after a commit answers `{ok: true, replay: true}`
+and nothing more: no research id and no credential. Recovery is one SELECT, so it reads one consistent state. It
+requires:
+- the code, found by its digest, redeemed by an `enroll` event;
+- the event's commitment equal to the commitment of the revealed nonce;
+- the event's identity created by that event, with the handle, still at version 1 and active;
+- the code's issuer still eligible;
+- `at <= now < at + 900` on the service clock. A request exactly 900 seconds after the commit is refused, and so is
+  one whose clock reads earlier than the committed event.
+
+The lower bound keeps a clock that went backward before the commit from counting as inside the window. It does not
+remove every clock risk. A read stores nothing, so it cannot tell that the clock went back to a time inside the window
+after the window had closed. How D1's `unixepoch()` behaves (its source, skew and monotonicity) is unverified (P1).
+
+It writes nothing, spends nothing, records no event and never extends the window, so it may be asked again within it. A
+kind restriction does not stop it, because enrollment concerns the whole identity (D7). A rotation, suspension or
+revocation does stop it.
+
+Each operation's lost response is reconciled by sending the identical request:
+- issuance: answered with the code id;
+- redemption and cancellation: answered from the event;
+- enrollment: answered with `replay: true`, then recovery.
+
+**Risks that remain (COORD §8.1, §9.4).**
+- A code is a bearer secret until it is spent. Whoever intercepts an enrollment code and uses it first enrolls in the
+  holder's place. The code and the commitment cannot tell an intercepted copy from the first submission.
+- Whoever intercepts a recovery request (code, handle and nonce) gets the credential within the window.
+- A stolen credential keeps working until rotation, suspension or revocation (008D).
+- A limited disclosure: whoever holds a valid enrollment code can learn whether a handle is taken (`handle_taken`),
+  one request at a time, without spending the code. The refusals resist enumeration only by callers without a valid
+  code. Endpoint throttling (O14) must limit this before enrollment is exposed.
+- An enrollment whose response is lost and whose recovery window passes leaves an orphan identity with no role. Its
+  handle stays reserved and nothing links it to a later identity (COORD §9.3, §9.5).
+- There is no general credential recovery (COORD §9.2, §9.3): only the 900-second enrollment recovery exists.
+
+TLS is the protection against interception.
+
+Evidence: node:sqlite and Node's WebCrypto, one call at a time (`test/coord-bootstrap.test.js`,
+`test/coord-enroll.test.js`). Competing requests are interleaved sequentially: the competitor commits after the other
+request's checks before the store, and before its batch runs. Nothing here ran on workerd or deployed D1.
+
+Still unverified: everything listed for 008C.1 (P1, P2), the bundled worker, WebCrypto on workerd, and concurrent
+redemptions and enrollments.
+
+Outstanding before any of this is on a route:
+- Cloudflare gates P1 and P2 (COORD §15), including D1's transaction and clock behaviour (one batch as one transaction,
+  `changes()`, `unixepoch()` within a batch and across locations);
+- reads and writes on the primary database only, never a read replica (recovery and every guard);
+- a check of the bundled worker (`npm run upload`);
+- HTTP paths, request fields and statuses;
+- endpoint failure throttles (O14), which also bound handle probing;
+- the operator's runbook for verifying a bound identity out of band;
+- a read listing an issuer's outstanding codes, before any issuance endpoint.
+
+General credential recovery stays deferred (COORD §9.2).
+
+Decided on the 008C.2 review (2026-12-11), and recorded in COORD §17:
+- quotas count outstanding codes, expired ones included;
+- the recovery window `at <= now < at + 900`;
+- the generic `code_invalid` and `recovery_unavailable` refusals;
+- recovery through the code's closing event;
+- refusing any Authorization header on enrollment and recovery;
+- the credential minted before the enrollment's transaction;
+- refusing a commitment derived from the request nonce;
+- the operator's issuance replay after initialization;
+- a steward cancelling any steward's code of the kind;
+- the module placement and the internal error codes. HTTP mappings stay deferred.
 
 ## Limits
 

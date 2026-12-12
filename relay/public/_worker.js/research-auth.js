@@ -1,7 +1,8 @@
-// Research credentials (contracts/COORD.md §3): the plsr1 bearer check, the read-time identity check and the actor
-// check that a protected change puts in its guard. No route uses it yet. Nothing here creates an identity, mints a
-// credential, writes the store or logs. It shares no secret, token code or revocation list with WIRE (tokens.js), and
-// no refusal names a handle, research id, restriction reason, token, secret or store message.
+// Research credentials (contracts/COORD.md §3): the plsr1 bearer check, the read-time identity check, the actor check
+// that a protected change puts in its guard, and the minter that enrollment and its recovery use (coord-enroll.js).
+// No route uses it yet. Nothing here creates an identity, writes the store or logs. It shares no secret, token code or
+// revocation list with WIRE (tokens.js), and no refusal names a handle, research id, restriction reason, token, secret
+// or store message.
 import { bearer, fail } from './http.js';
 import { b64url, enc, same } from './sign.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
@@ -46,6 +47,23 @@ const ascii = (bytes) => (bytes && bytes.every((b) => b < 0x80) ? String.fromCha
 async function sign(key, msg) {
   const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64url(new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(msg))));
+}
+
+// The minter of research credentials, or null when RESEARCH_TOKEN_SECRET is missing, malformed or reused: a frozen
+// mint(rid, tv) that returns the token credential() accepts for (rid, tv). Nothing is stored: a credential is a
+// function of (rid, tv) and the secret, so it can be derived again (COORD §3.3, §9.4). Only enrollment and its
+// recovery mint, at version 1; rotation (008D) has no minter yet. Throws when the crypto implementation fails, here or
+// in mint(); mint() throws a TypeError for a rid or tv outside the credential's formats.
+export async function credentialMinter(env) {
+  const key = await coordKey(env, 'RESEARCH_TOKEN_SECRET');
+  if (!key) return null;
+  return Object.freeze(async (rid, tv) => {
+    const payload = `${rid}:${tv}`;
+    if (typeof rid !== 'string' || !Number.isSafeInteger(tv) || tv > TV_MAX || !PAYLOAD.test(payload)) {
+      throw new TypeError('a research id and a credential version');
+    }
+    return `plsr1.${b64url(enc.encode(payload))}.${await sign(key, `v1r:${payload}`)}`;
+  });
 }
 
 const CREDENTIALS = new WeakSet(); // only credential() adds to it

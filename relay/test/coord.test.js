@@ -192,13 +192,15 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
   assert.deepEqual(authImports.sort(), ['coord-keys.js', 'coord-store.js', 'coord.js', 'http.js', 'sign.js']);
   assert.doesNotMatch(auth, /console\.|\bfetch\(|RELAY_KV|[`'"]revoked:|\bhmac\(|unb64url/);
   // On no route yet. Only these COORD modules name the research credential: coord-keys.js checks its secret,
-  // coord-op.js imports the actor check. None of them is reachable from index.js.
-  const users = ['research-auth.js', 'coord-keys.js', 'coord-op.js'];
+  // coord-op.js imports the actor check, the 008C.2 operations import the actor check or the minter. None of them is
+  // reachable from index.js, and only research-auth.js and coord-keys.js name the secret or the token format.
+  const operations = ['coord-bootstrap.js', 'coord-issue.js', 'coord-enroll.js'];
+  const users = ['research-auth.js', 'coord-keys.js', 'coord-op.js', ...operations];
   for (const f of readdirSync(dir).filter((x) => !users.includes(x))) {
     assert.doesNotMatch(source(f), /research-auth|RESEARCH_TOKEN_SECRET|plsr1/, f);
   }
   assert.doesNotMatch(source('coord-keys.js'), /research-auth|plsr1/);
-  assert.doesNotMatch(source('coord-op.js'), /RESEARCH_TOKEN_SECRET|plsr1/);
+  for (const f of ['coord-op.js', ...operations]) assert.doesNotMatch(source(f), /RESEARCH_TOKEN_SECRET|plsr1/, f);
   const reached = new Set();
   for (const todo = ['index.js']; todo.length;) {
     const f = todo.pop();

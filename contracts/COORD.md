@@ -302,7 +302,7 @@ and initializing the scope are distinct events.
 | After initialization | issuance and cancellation differ. No operator code can be issued for the kind any more. Outstanding operator codes (bootstrap and enrollment) are not cancelled by the initialization: no state changes and no event is written for them. They can never be redeemed, because every redemption re-checks that the kind is uninitialized and initialization is permanent. The operator may still cancel them |
 | Authority | the bootstrap secret grants no ordinary scientific authority. It issues and cancels operator codes and nothing else: no role, review, decision or other change |
 | Secret | `COORD_BOOTSTRAP_SECRET`, separate from the WIRE credentials (`TOKEN_HMAC_SECRET`, install and professional tokens, `INTAKE_KEY`, `MOTHERSHIP_SENDER_KEY`), from `ADMIN_KEY` and from `RESEARCH_TOKEN_SECRET`, and sharing no key material with any of them. It is never echoed, logged or written to audit. Removing it after use is an extra operational measure; the initialization record is the authoritative one-time guard |
-| Status | not implemented: 008C.2. The secret's format and separation checks exist (`coord-keys.js`) |
+| Status | implemented locally in 008C.2 (`coord-bootstrap.js`, `coord-issue.js`; relay/README.md), on no route. The evidence is node:sqlite only (§15) |
 
 **Redemption mode [POLICY, D2, 2026-12-11].** Mode B only: a bootstrap code is bound to an existing research id at
 issuance and grants the initial steward role to that identity, authenticated by its own credential. The former mode
@@ -488,9 +488,11 @@ a normal protected operation.
 | nonce reuse | a nonce binds to a single operation; reusing it for another operation must be refused |
 
 **Status.** Enrollment recovery is decided above (D3); its storage (the event's `commitment` column) and the
-commitment digest exist locally since 008C.1, and the recovery operation is built in 008C.2. Rotation replay is not
-validated: a focused review must settle its authentication, what is stored, its eligibility conditions (including
-the interaction with scoped restrictions) and its refusal codes before it is built.
+commitment digest exist locally since 008C.1, and the recovery operation since 008C.2 (`coord-enroll.js`, on no
+route). The window holds while `at <= now < at + 900` on the service clock: a code redeems only while
+`now < expires_at`, and a clock that reads earlier than the commit is refused. Rotation replay is not validated: a
+focused review must settle its authentication, what is stored, its eligibility conditions (including the interaction
+with scoped restrictions) and its refusal codes before it is built.
 
 ### 9.5 Unresolved lost responses [OPEN]
 
@@ -827,3 +829,16 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | Correction made in the review: each principal runs only its own actions (the bootstrap secret `bootstrap_issue` and `bootstrap_cancel`, an enrollment `enroll`, a research credential every other action). Without it, an enrollment could redeem a bootstrap code or renounce a grant as the bound identity, and the bootstrap secret could revoke a grant | §10.1 |
 | Correction made in the review: an effect is an INSERT, UPDATE or DELETE. A SELECT left `changes()` at the guard's count, so it passed an assertion of one row having changed nothing | §10.1 |
 | The view's join to `coord_kind_init` stays. The mutant that drops it, and the one that drops the bootstrap-type check of the initialization rule, change no test outcome. The Phase B explanation rests on foreign-key enforcement (`coord_roles.kind` references `coord_kind_init`), which is unverified on deployed D1. A probe with foreign keys off found that the triggers alone also refuse every path to a grant or role code in an uninitialized kind, since a kind's first grant needs its bootstrap redemption. That too is node:sqlite evidence only | §10.1 [VERIFY], §15 |
+
+**Decisions on the final 008C.2 review (2026-12-11).**
+
+| Decision | Recorded in |
+|---|---|
+| Issuance quotas count outstanding codes. An expired code stays outstanding: it never redeems, but it consumes its issuer's quota until it is cancelled. Nothing expires or cancels codes automatically. A guard compares the clock only as an upper bound, and a count of unexpired codes is a lower bound | §8, O14; relay/README.md |
+| A read that lists an issuer's outstanding codes must exist before any issuance endpoint is exposed. It is not built | §9.5, O4 |
+| Enrollment recovery holds while `at <= now < at + 900`. The lower bound does not remove every clock risk: a read stores nothing, so it cannot notice a clock that went back inside the window | §9.4 |
+| Recovery finds the enrollment through the presented code's closing event; every ineligible recovery is `recovery_unavailable`, and every code failure in enrollment and redemption is `code_invalid` | §8.1, §9.4 |
+| Enrollment and recovery refuse any Authorization header; the credential is minted before the enrollment's transaction; a commitment derived from the request nonce is refused | §8.2, §9.4 |
+| The operator's identical issuance request is answered after the kind's initialization with the code id and replay marker only; any effective steward of a kind cancels any steward's code of that kind | §4.3, §6, §9.5 |
+| A valid enrollment code's holder can learn whether a handle is taken: a limited disclosure that endpoint throttling must bound before enrollment is exposed | §8.1, O14 |
+| The internal error codes and the module placement of relay/README.md; HTTP mappings stay deferred | O2 |

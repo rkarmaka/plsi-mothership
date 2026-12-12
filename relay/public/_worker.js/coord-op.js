@@ -112,6 +112,24 @@ function validated(spec) {
 
 const refused = (error) => ({ ok: false, outcome: 'refused', error });
 const inconsistent = (violation) => ({ ok: false, outcome: 'inconsistent', violation });
+
+// The fixed error of each outcome that applied nothing the caller can rely on. unknown: send the identical request
+// again, never with a new nonce. inconsistent: never retried. unavailable: nothing was sent.
+const NOT_APPLIED = Object.freeze({ unknown: 'outcome_unknown', inconsistent: 'coord_inconsistent',
+  unavailable: 'coord_unavailable' });
+
+// An operation's result in two parts that never mix (coord-issue.js, coord-enroll.js, coord-bootstrap.js). internal:
+// the outcome as the runner or the operation found it, with its event (ids, actor, subject), for the relay alone; it
+// never holds a code, nonce or credential. external: what the caller may be told: {ok: true, ...fields} on success,
+// with only the fields the operation names, or {ok: false, error} with a fixed code. No event id, request key,
+// fingerprint, attempt, violation or store text is ever external.
+export function answered(internal, fields = {}) {
+  const error = internal.outcome === 'refused' ? internal.error : NOT_APPLIED[internal.outcome];
+  if (!internal.ok && !ERROR.test(error ?? '')) throw new TypeError('an outcome');
+  return Object.freeze({ internal: Object.freeze({ ...internal }),
+    external: Object.freeze(internal.ok ? { ok: true, ...fields } : { ok: false, error }) });
+}
+
 const badDiagnosis = () => new CommittedViolation('bad_diagnosis');
 const eventOf = (d) => Object.freeze({ id: d.ev_id, at: d.ev_at, actor: d.ev_actor, subject: d.ev_subject,
   kind: d.ev_kind, role: d.ev_role, code_id: d.ev_code_id, grant_id: d.ev_grant_id });
