@@ -2,8 +2,16 @@
 
 This contract covers the shared coordination foundation of the Longevity Mothership: research identity, scopes and
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
-separately from WIRE v4 (§2). **Nothing here is implemented.** No COORD route, table or secret exists yet, and this
-document changes no WIRE route, message, token, KV key or limit.
+separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
+
+**Status (2026-12-11).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+
+| | What |
+|---|---|
+| Implemented locally (node:sqlite evidence only) | migrations 0001 to 0003: research identities and restrictions, the kind and action registries (no kind is registered), codes, role grants, kind initialization and audit events with their integrity triggers, and the effective-authority view; the storage adapter (§11); research-credential verification and the read-time identity check (no credential is minted); request nonces, fingerprints and code digests (§10.1); the COORD secret checks; and the protected-change runner (§10.1). The only COORD route is `GET /coord/info` |
+| Not implemented | every operation and endpoint that changes coordination state: bootstrap issuance, cancellation and redemption; enrollment and its recovery; code issuance and cancellation; role grants, revocation and renunciation; restriction, suspension, rotation and permanent revocation; audit reads; and every Gazette and Geroprotectors capability |
+| Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item, and gates P1 and P2 (§15), are open |
+| Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET` and `COORD_BOOTSTRAP_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
 It finalizes the identity and authorization policies ID-1…ID-8 (decided 2026-12-06, with the final clarifications
 recorded in §17). It also records the approved
@@ -86,7 +94,7 @@ These are carried from §1 of the Consolidation 06 proposal, except where noted.
 | Errors | `{ok: false, error: "<snake_case>"}` in the WIRE §4 style. Error codes for the operations here are OPEN. No refusal echoes a secret, code, nonce or body |
 | Not configured | without the D1 binding, every COORD route answers 503 `coord_not_configured` |
 | Clock | the service clock, read inside the authoritative transaction, decides every expiry and window (codes, replay). Client clocks are never compared |
-| Idempotency | natural keys (ADR-023). Enrollment and rotation have no natural key that can return the credential, so §9.4 adds a scoped, bounded replay for those two alone. This is the case ADR-023's revisit condition foresees |
+| Idempotency | every protected change carries a request nonce, and the identical request is answered from its committed event, never applied twice (§10.1, D8). Natural keys (ADR-023) are still enforced, each by its own guard and database rule. No replay returns a credential: enrollment has the §9.4 recovery, and rotation's mechanism is OPEN (§9.4) |
 | Logging | the relay logs no body, credential, code, nonce, email or IP address (the existing relay rule) |
 | Evidence | every claim about behaviour names its evidence: node:sqlite (local tests), local workerd, or deployed (Task 007 decision D6). Only node:sqlite is authorized now; there is no Miniflare dependency |
 
@@ -109,8 +117,8 @@ is.
 
 | State or record | Set by | Effect | Reversible |
 |---|---|---|---|
-| `active` | enrollment, or a mode A bootstrap redemption (§6) | the identity may act within its roles and restrictions | — |
-| restricted in kind *k* | an effective steward of kind *k* (§4.3) | no effective authority in kind *k* or its projects; which other protected operations in kind *k* it blocks is OPEN (§17, O9) | yes, by an effective steward of kind *k* |
+| `active` | enrollment (§8.2) | the identity may act within its roles and restrictions | — |
+| restricted in kind *k* | an effective steward of kind *k* (§4.3) | no effective authority in kind *k* or its projects, so it counts as no steward there; every kind-scoped read and protected change in kind *k* is refused (D7). Operations on the whole identity are not kind-scoped and stay separate (§9.1) | yes, by an effective steward of kind *k* |
 | `suspended` | the operator, exceptionally (§7, §9.1) | every protected operation is refused; no effective authority anywhere | by the operator only |
 | `revoked` | the identity itself (§9.1) | permanent: every protected operation is refused; the id and handle stay reserved; attribution is kept | never |
 
@@ -157,7 +165,9 @@ The rules:
 - There is no global scope and no global scientific steward. Authority at `kind:<k>` applies to kind *k* and its
   projects only, and never authorizes another kind.
 - A kind is supported only when code explicitly registers it, together with its domain guards and effects. No request
-  can create a kind. Kind identifiers are OPEN.
+  can create a kind. [POLICY, D1, 2026-12-11] A kind is registered only by its own reviewed migration, in the
+  `coord_kinds` registry, which also fixes its identifier; migration 0003 registers none. An unknown or unregistered
+  kind fails closed.
 - A project belongs to exactly one kind, fixed when the project is created. Authority at `kind:<k>` covers
   `project:<p>` exactly when *p*'s kind is *k*.
 - The rules for creating projects in each kind are DOMAIN. Whether a project may exist in a kind that is not yet
@@ -184,8 +194,9 @@ operations (§1.3).
 | revoke another identity's role at `kind:<k>`, or at a project of kind *k* | an effective steward at `kind:<k>` | last steward (§5) |
 | renounce one's own role | its holder | last steward (§5) |
 | restrict an identity in kind *k*, or lift the restriction | an effective steward at `kind:<k>`, never in another kind | last steward (§5) for a restriction |
-| issue an enrollment code | an effective steward of any initialized kind | §8 |
+| issue an enrollment code | an effective steward of kind *k*, through their steward grant (D4); or the operator, for a registered kind not yet initialized (§6, D2) | §8 |
 | issue a bootstrap code | the operator, with the bootstrap secret | §6 |
+| cancel an outstanding code | for a steward's code, any effective steward of the code's kind; for an operator code, the operator (D5) | §8 |
 | suspend or reinstate an identity globally | the operator, exceptionally | last steward (§5) for a suspension |
 | rotate the identity's credential, or revoke the identity permanently | the identity itself | last steward (§5) for a revocation |
 | issue a Gazette membership code | DOMAIN | §8 |
@@ -226,9 +237,19 @@ A role code grants its role only if all of the following hold inside the redempt
   suspended or revoked) grants nothing;
 - the scope is still valid: its kind is initialized, and its project exists and belongs to that kind.
 
-Redeeming a role code never creates an identity. Two cases are OPEN: a code for a role the redeemer already holds,
-and a code bound to a redeemer who is restricted in that kind. The recommendation for both is to refuse without
-spending the code (§17).
+Redeeming a role code never creates an identity. A code for a role the redeemer already holds, and a code bound to a
+redeemer restricted in that kind, are refused without spending the code.
+
+[POLICY, D4, 2026-12-11] Issuer authority:
+
+- every steward-issued code records the issuer's steward grant, and redemption re-checks that this grant is still
+  effective. A grant that has ended invalidates its codes permanently, even after the issuer is appointed again with a
+  new grant;
+- an identity never issues a role code to itself, and at most one role code is outstanding per target identity, role
+  and kind;
+- suspension, restriction and permanent revocation of the issuer must keep its affected outstanding codes from ever
+  becoming usable again, even after the suspension or restriction is lifted. The atomic invalidation that does this
+  belongs to those operations (DEFERRED to 008D); until then they do not exist.
 
 ### 4.6 Membership is separate [POLICY]
 
@@ -273,26 +294,21 @@ and initializing the scope are distinct events.
 | Rule | Detail |
 |---|---|
 | Supported kinds only | issuance is refused for a kind that code does not register. Bootstrap never creates a kind or a project |
-| Issuance | the operator presents the bootstrap secret and names a kind. Issuance is refused once the kind is initialized. Several codes may be outstanding at once; at most one ever initializes the kind |
+| First identity | for a registered kind not yet initialized, the operator may issue an enrollment code (§8.2). Redeeming it creates one research identity with no role. Such a code is refused once its kind is initialized, even if it was issued before |
+| Issuance | the operator presents the bootstrap secret, names a kind and binds the code to one research id. Before issuing it, the operator verifies through a trusted procedure that the intended person controls that research identity and its credential. Issuance is refused once the kind is initialized. Several codes may be outstanding at once; at most one ever initializes the kind |
 | Expiry | 24 hours from issuance. An expired or cancelled code that was never redeemed initializes nothing, and the kind stays eligible |
-| Redemption | one authoritative transaction spends the code, grants the initial steward role at `kind:<k>`, permanently records the kind's initialization and writes the audit event (§10). If anything fails, nothing changes |
+| Redemption | needs the bound identity's current credential and every applicable eligibility check (§3.4). One authoritative transaction spends the code, grants the initial steward role at `kind:<k>`, permanently records the kind's initialization and writes the audit event (§10). If anything fails, nothing changes |
 | Once only | an initialized kind never becomes eligible for ordinary bootstrap again, even if every steward becomes unavailable (§7). Concurrent redemptions cannot both initialize it, and an outstanding code cannot initialize a kind that is already initialized |
-| Secret | separate from the WIRE credentials (`TOKEN_HMAC_SECRET`, install and professional tokens, `INTAKE_KEY`, `MOTHERSHIP_SENDER_KEY`), from `ADMIN_KEY` and from `RESEARCH_TOKEN_SECRET`. It is never echoed, logged or written to audit. Removing it after use is an extra operational measure; the initialization record is the authoritative one-time guard |
-| Status | not implemented |
+| After initialization | issuance and cancellation differ. No operator code can be issued for the kind any more. Outstanding operator codes (bootstrap and enrollment) are not cancelled by the initialization: no state changes and no event is written for them. They can never be redeemed, because every redemption re-checks that the kind is uninitialized and initialization is permanent. The operator may still cancel them |
+| Authority | the bootstrap secret grants no ordinary scientific authority. It issues and cancels operator codes and nothing else: no role, review, decision or other change |
+| Secret | `COORD_BOOTSTRAP_SECRET`, separate from the WIRE credentials (`TOKEN_HMAC_SECRET`, install and professional tokens, `INTAKE_KEY`, `MOTHERSHIP_SENDER_KEY`), from `ADMIN_KEY` and from `RESEARCH_TOKEN_SECRET`, and sharing no key material with any of them. It is never echoed, logged or written to audit. Removing it after use is an extra operational measure; the initialization record is the authoritative one-time guard |
+| Status | not implemented: 008C.2. The secret's format and separation checks exist (`coord-keys.js`) |
 
-**Redemption modes.** A bootstrap redemption either creates a new research identity or grants the initial role to an
-identity that already exists.
-
-| | Mode A: new identity | Mode B: existing identity |
-|---|---|---|
-| Request | the code and a handle, with no research credential | the code with the identity's valid research credential |
-| Result | a new research identity holding the initial kind steward role, and its first credential | no new identity; the authenticated identity receives the initial kind steward role |
-| Duplicate protection | refused if the request carries a valid research credential, so a second identity is never created (an invalid or stale credential: §17, O6) | refused if the credential fails §3.4; never falls back to mode A |
-| Lost response | the kind is initialized and its only credential is lost. Unresolved, and an explicit blocker for implementing bootstrap redemption (§9.5) | visible to the identity through `whoami`; nothing is lost |
-
-It is OPEN whether the mode is fixed when the code is issued (with a mode B code bound to a named research id, as a
-role code is) or chosen at redemption. The recommendation is to bind at issuance and to prefer mode B in the pilot
-(§17).
+**Redemption mode [POLICY, D2, 2026-12-11].** Mode B only: a bootstrap code is bound to an existing research id at
+issuance and grants the initial steward role to that identity, authenticated by its own credential. The former mode
+A, in which a bootstrap redemption created the identity, is removed. So no single intercepted code can take a kind
+(the bound credential is also needed), and no lost response can lose one: the identical request is answered from its
+committed event (§10.1).
 
 ## 7. Administrative recovery (ID-4) [POLICY]
 
@@ -319,35 +335,39 @@ This contract does not specify the recovery statements, and nothing implements t
 ### 8.1 Rules for every code [POLICY]
 
 - Each code carries at least 128 bits of cryptographic entropy.
-- Codes are stored only as a one-way hash, never as plaintext. The hash function and the code format are OPEN.
+- Codes are stored only as a one-way hash, never as plaintext. [POLICY, D9, 2026-12-11] A code is
+  `plsc1-{e,r,b}-<32 lowercase hex>` (enrollment, role, bootstrap; 128 random bits), parsed strictly. Its record has
+  an independent random id (`c_` and 32 hex digits) and the full SHA-256 verification digest of its text, domain
+  separated; both are unique.
 - A code is single use, enforced in the redemption transaction, so concurrent redemptions cannot both succeed.
 - Each code's expiry is fixed at issuance (§8.2) and checked on the service clock inside the redemption transaction.
-  An authorized party may cancel a code before it is redeemed (who: OPEN, §17). A cancelled or expired code never
-  redeems.
+  An authorized party may cancel a code before it is redeemed (§4.3, D5). A cancelled or expired code never redeems.
+- [POLICY, D9] Refusals use fixed, non-sensitive error codes. A caller who has not authenticated cannot use them to
+  tell code records or identities apart. The final HTTP statuses and failure throttling are DEFERRED to the endpoint
+  stage.
 - The raw code appears only in the issuance response to the authorized issuer. It never appears in logs, audit,
   public responses, refusals or other reads.
 - Interception risk: every code is a bearer secret until it is spent. Whoever intercepts it in transit (in email,
   chat or on a shared screen) can redeem it in the intended holder's place. Issuers send codes over a channel they
-  trust, and cancel any code they believe was exposed. Role codes limit the damage, because they also need the bound
-  identity's credential; enrollment codes and mode A bootstrap codes do not.
+  trust, and cancel any code they believe was exposed. Role and bootstrap codes limit the damage, because they also
+  need the bound identity's credential; enrollment codes do not, and an operator enrollment code yields only an
+  identity with no role (§6).
 
 ### 8.2 Code types [POLICY]
 
 | | Enrollment code | Role code | Bootstrap code | Gazette membership code |
 |---|---|---|---|---|
-| Issued by | an effective kind steward | as in §4.3 | the operator, with the bootstrap secret | DOMAIN |
+| Issued by | an effective kind steward, through their grant; or the operator, for a registered kind not yet initialized (§6) | as in §4.3 | the operator, with the bootstrap secret | DOMAIN |
 | Effect | creates a new research identity with no roles | grants one role at one scope to one existing identity | initializes one kind (§6) | a membership (DOMAIN) |
-| Bound to | nothing (a bearer code) | a research id, a scope and a role, fixed at issuance | a kind | DOMAIN (target binding deferred) |
-| The redeemer presents | the code and a handle, with no research credential | the code and the bound identity's valid credential | as in §6 | the valid credential of a research identity |
+| Bound to | nothing (a bearer code); recorded against the issuing grant | a research id, a scope and a role, fixed at issuance; recorded against the issuing grant | a kind and a research id (§6) | DOMAIN (target binding deferred) |
+| The redeemer presents | the code, a handle and a recovery commitment (§9.4), with no Authorization header | the code and the bound identity's valid credential | the code and the bound identity's valid credential (§6) | the valid credential of a research identity |
 | Expiry | 7 days | 72 hours | 24 hours | DOMAIN |
-| Creates an identity | yes, exactly one | never | in mode A only | never |
+| Creates an identity | yes, exactly one | never | never | never |
 
-**Enrollment.** A request that carries a valid research credential is refused and the code stays unspent, so an
-enrolled identity never creates a second one by accident. Two points are OPEN:
-
-- a request that carries an invalid or stale credential (recommendation: refuse it too);
-- whether redemption also re-verifies the issuer's current authority, as role-code redemption must (recommendation:
-  yes).
+**Enrollment [POLICY, D4, D6, 2026-12-11].** A request that carries any Authorization header is refused and the code
+stays unspent; the header is neither validated nor described in the answer. So an enrolled identity never creates a
+second one by accident. Redemption re-verifies the issuer: the issuing grant must still be effective, or, for an
+operator code, the kind must still be uninitialized.
 
 **Gazette membership.** The rules for membership, target binding and Drive access are deferred to the Gazette
 integration.
@@ -391,7 +411,7 @@ Until a recovery mechanism is approved, a lost credential cannot be replaced. Th
 - Losing a credential transfers nothing automatically: no role, no membership and no project ownership (§14).
 - If the identity was a kind's last effective steward, only §7 remains.
 
-### 9.4 Bounded nonce-bound replay for enrollment and rotation [DIRECTION; mechanism OPEN]
+### 9.4 Bounded nonce-bound replay for enrollment and rotation [DIRECTION; enrollment POLICY (D3); rotation OPEN]
 
 **Problem.** Enrollment and rotation commit a credential that the server does not store. If the response is lost,
 the client has no credential (after enrollment) or only an invalidated one (after rotation).
@@ -428,6 +448,31 @@ A replay must not:
 nonce, bound to the committed operation. A research credential is a deterministic function of `(rid, tv)` and the
 secret, so a valid replay can derive it again instead of reading it.
 
+**Enrollment recovery [POLICY, D3, 2026-12-11; implementation 008C.2].** Commit-reveal, instead of sending the raw
+nonce in the original request:
+
+- the client draws a recovery nonce of 128 bits from a CSPRNG (32 lowercase hex digits), separate from its request
+  nonce (§10.1). The enrollment request carries only a commitment to it: SHA-256 over a domain-separated, strictly
+  encoded framing of the nonce. The committed enrollment event stores that commitment; neither the nonce nor the
+  credential is stored;
+- the recovery request presents the original code and reveals the nonce. It must match the committed enrollment and
+  its relevant parameters, verify the code and the commitment, find the resulting credential version still current
+  and the identity active, re-check the issuer's conditions (§8.2), and arrive within 900 seconds of the commit on
+  the service clock. The window is exactly 900 seconds and is never extended; no credential recovery is indefinite;
+- recovery never creates an identity, spends a code or writes an audit event. With no committed enrollment it
+  applies nothing;
+- an identical initial submission after the commit reconciles an unknown outcome without a credential: the answer
+  says that the enrollment committed and gives no credential and no research id, so knowing the commitment alone
+  yields nothing. The client then recovers.
+
+Limitations, acknowledged: the code is a bearer secret, so intercepting it before redemption lets the interceptor
+enroll in the holder's place. The code and the commitment alone cannot distinguish the legitimate first submission
+from an intercepted copy of it: whichever arrives first is applied, and its answer carries the credential.
+Intercepting the recovery request (code and nonce) yields the credential within the window. The transport (TLS) is
+the protection against all three.
+
+The rotation part below is unchanged and still OPEN (008D).
+
 **Invalidated-credential exception.** A rotation replay authenticates with the credential that the rotation
 invalidated (version current − 1). This exception covers the replay of a rotation response only. It never authorizes
 a normal protected operation.
@@ -442,22 +487,22 @@ a normal protected operation.
 | replay after a state change | any intervening change that invalidates eligibility (for example a suspension, a revocation or a later rotation) makes the replay fail. How restrictions in one kind interact with credential operations on a whole identity is OPEN for the focused replay review (O11) |
 | nonce reuse | a nonce binds to a single operation; reusing it for another operation must be refused |
 
-**Status.** Not validated: no test or review has exercised this mechanism. A focused security review must settle the
-exact replay authentication, what is stored, the eligibility conditions (including the interaction with scoped
-restrictions) and the refusal codes before implementation. This contract gives no executable replay design.
+**Status.** Enrollment recovery is decided above (D3); its storage (the event's `commitment` column) and the
+commitment digest exist locally since 008C.1, and the recovery operation is built in 008C.2. Rotation replay is not
+validated: a focused review must settle its authentication, what is stored, its eligibility conditions (including
+the interaction with scoped restrictions) and its refusal codes before it is built.
 
 ### 9.5 Unresolved lost responses [OPEN]
 
 The §9.4 replay covers enrollment and rotation only. It does not extend to:
 
-- **Issuance of any code.** The raw code is not stored, so a lost issuance response cannot be repeated. The code
-  stays live until it expires unless someone cancels it. How an issuer identifies and cancels a code it never received
-  is open.
-- **Bootstrap redemption in mode A.** The kind is permanently initialized and the new steward's only credential is
-  lost. Ordinary bootstrap cannot run again (§6), so the outcome is §7. Mode B has no such loss. This case is an
-  explicit blocker for implementing bootstrap redemption. It is resolved in the focused enrollment and
-  credential-response security review, and it does not block the local storage adapter. This contract specifies no
-  recovery mechanism for it.
+- **Issuance of any code [POLICY, D5, 2026-12-11].** The raw code is not stored, so it can never be shown again.
+  Sending the identical issuance request again, with current authority, returns the original code's id and never
+  the code. To replace it, the issuer cancels it and issues a new one: two separate authorized operations, never an
+  automatic replacement. Until cancelled, the code stays live until it expires.
+- **Bootstrap redemption.** Removed with mode A (§6, D2). A lost mode B response is answered from its event (§10.1).
+  A lost operator enrollment response leaves at worst an orphan identity with no role after the recovery window;
+  the kind is untouched.
 - **Redemption of a role code or a Gazette membership code.** The authenticated redeemer can see the result
   (`whoami`; DOMAIN for membership), and no credential is lost.
 
@@ -468,7 +513,7 @@ the change: both commit, or neither does.
 
 | Field | Content |
 |---|---|
-| event id | unique; the scheme is OPEN |
+| event id | `e_` and 32 lowercase hex digits, from 16 random bytes (D10) |
 | at | the service timestamp |
 | actor | the research id, or an explicit `bootstrap` or `operator` marker |
 | action | for example `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_redeem` (names OPEN) |
@@ -486,7 +531,100 @@ bodies, user-agent strings or any other personal information the event does not 
 - Before any audit read is implemented, an explicit policy must say who may read events that concern a whole identity
   (enrollment, rotation, self-revocation, suspension) (OPEN).
 - [DIRECTION] Export and retention follow the Consolidation 06 direction: a monthly export, and 18 months kept
-  online. The details are OPEN.
+  online. The details are OPEN, as are audit reads.
+- [POLICY, D10] Retention must not silently remove idempotency protection: deleting an event would let its identical
+  request apply again. A retention design keeps request keys and fingerprints for as long as replays are answered.
+
+### 10.1 Request identity and the protected change [POLICY, D8 and D10, 2026-12-11]
+
+- **Request nonce.** Every protected change carries a fresh request nonce: 128 bits from a CSPRNG, as 32 lowercase
+  hex digits. The client saves it before sending and reuses it only for the identical request. The store keeps only
+  the request key, a domain-separated SHA-256 of the nonce, which is unique among events.
+- **Fingerprint.** A versioned, domain-separated SHA-256 of the action, the authenticated principal (a research id,
+  the bootstrap secret or an enrollment), the scope and the request's relevant parameters, with any secret given as
+  its digest (framing below). A matching nonce alone is not a replay: the fingerprint must match too, or the request
+  is refused as `request_reused`. Request identification is separate from enrollment recovery (§9.4): different
+  nonces and digests.
+- **Principals [POLICY, 2026-12-11].** A change acts as one of three principals, and each runs only its own actions.
+  A research credential (the actor is its research id) runs any registered action except the three below; its
+  operation adds the role authority (§3.4 step 3). The bootstrap secret (actor `bootstrap`) runs `bootstrap_issue`
+  and `bootstrap_cancel` only (§6). An enrollment carries no credential (§8.2), runs `enroll` only and acts as the
+  identity it creates. Neither of the last two is a scientific authority. The database's integrity rules read an
+  event's actor as authenticated, so this binding is what keeps a change without a credential from acting as the
+  identity it names.
+- **The event is the guard.** One authoritative transaction: its first statement writes the audit event only when
+  every check holds (§3.4: the exact schema, the kind, the actor, the request key unused, then the operation's own
+  guards); every effect reads that attempt's event, never an event found by the key alone, and copies its values.
+  Exactly one event per committed change; none for a refusal; none for a replay. A kind-scoped change records its
+  scope's kind on its event, and no other. Effects run in the order the integrity rules require: a bootstrap
+  redemption writes the initialization, then the grant, then closes the code; a role redemption the grant, then the
+  code; an enrollment the identity, then the code.
+- **Replays.** The identical request after a commit is answered from the event, with no time window, and only while
+  current authentication and authorization still hold; a historical event grants nothing now. A replay answer can be
+  rebuilt from the event's own fields (id, time, actor, subject, kind, role, code id, grant id), and the endpoint
+  returns only those its caller may see (an enrollment's: no research id, §9.4). A raw code is never rebuilt (it is
+  not stored), and a credential only through §9.4.
+- **Outcomes** the client can tell apart: applied; replayed; refused, with a fixed error code; unknown (the change may
+  have committed: send the identical request, never a new nonce); inconsistent (it committed and an invariant failed
+  after commit: never retried, and investigated).
+- **Before commit.** Each effect's row count, post-conditions and the database's integrity rules are checked inside
+  the transaction, and a failure rolls all of it back. An effect is an INSERT, UPDATE or DELETE: its assertion reads
+  `changes()`, the row count of the last such statement, which a SELECT leaves unchanged. The store reports a
+  pre-commit abort as a failed call, so it reads as unknown although nothing committed; the identical request then
+  resolves it. A failure is never classified by D1's error text, which is undocumented. Checks made only after commit
+  are diagnostics: they report `inconsistent` and never claim that the event proves the change.
+- **Time.** The guard reads the service clock once (`unixepoch()`) and stores it as the event's `at`; the integrity
+  rules compare stored times only. The diagnosis reuses that reading when the change applied. When the guard refused,
+  the diagnosis reads the clock again, so a guard checks time only as an upper bound (an expiry, `expires_at >
+  now`), which a later reading cannot turn back into a pass. A lower bound could flip, and the runner reports that as
+  `inconsistent`, never as a reason it makes up and never as a pass. A diagnosis authorizes nothing. A code redeems
+  only strictly before its `expires_at`.
+- [VERIFY, P1, P2] The local evidence is node:sqlite. Deployed D1 must confirm: triggers, including a BEFORE INSERT
+  rule that runs before conflict resolution; views with INSTEAD OF triggers, and the `changes` D1 reports for an
+  INSERT into one (node:sqlite: 0; any other count would read a refused change as `unguarded_effect`); partial
+  indexes; foreign-key enforcement; `changes()` across the statements of a batch (node:sqlite: the last INSERT, UPDATE
+  or DELETE's own rows, without trigger rows, unchanged by a SELECT, 0 after an INSERT into a view); that an INSERT
+  ... SELECT reads the table as it was before the insert; that `unixepoch()` is one reading per statement and never
+  decreases between the statements of a batch; that a failed batch leaves nothing; and atomicity under concurrency.
+
+**Digest framing [POLICY, 2026-12-11].** The request key, the recovery commitment (§9.4), the code digest (§8.1) and
+the request fingerprint are each SHA-256, as 64 lowercase hex digits, of one framing:
+
+```
+ASCII(domain) || 0x00 || for each field, in order: uint32 big-endian (UTF-8 byte length of the field) || UTF-8(field)
+```
+
+| Digest | Domain | Fields, in order | Computed by |
+|---|---|---|---|
+| request key | `coord/v1/request-key` | the request nonce | the relay |
+| recovery commitment | `coord/v1/recovery-commitment` | the recovery nonce | the client, for the enrollment request; the relay, to check a recovery |
+| code digest | `coord/v1/code` | the whole code text | the relay |
+| request fingerprint | `coord/v1/request-fingerprint` | the action; the principal (a research id, `bootstrap` or `enrollment`); the scope (`identity` or `kind:<kind>`); then, for each parameter in ascending order of name, its name and its typed value | the relay |
+
+- The domain contains no zero byte and carries the version. A change to the framing or to a digest's fields gets a
+  new domain and never reuses an old one. The fields fill the rest of the input, so their number needs no prefix,
+  and two different field lists never frame to the same bytes.
+- Lengths count UTF-8 bytes, never UTF-16 units or characters. A field is well-formed Unicode; a lone surrogate is
+  refused, never replaced.
+- Inputs are parsed strictly and refused, never normalized: a nonce is exactly 32 lowercase hex digits; a code is
+  `plsc1-`, `e`, `r` or `b`, `-` and 32 lowercase hex digits; an action matches `[a-z][a-z_]{0,31}`; a parameter
+  name matches `[a-z][a-z0-9_]{0,31}`, so ascending order is byte order, and appears at most once.
+- A parameter value is either a safe integer, written `i` and its decimal form (`i-12`; −0 is `i0`), or a string of
+  at most 1,024 UTF-8 bytes, written `s` and the string (`s` alone for the empty string). Null, booleans, fractions,
+  objects and lists are refused. So an absent parameter (no fields), an empty string and an integer never frame
+  alike, and a parameter that may be absent is left out, never sent as null.
+- A secret is never a field: a code enters a fingerprint only as its code digest, and the nonces only through the
+  request key and the recovery commitment. The client keeps its request nonce and its recovery nonce separate.
+- It is not canon-v1 (§13) and serializes no document, which keeps canon-v1's isolation test (G6). Moving these
+  digests to canon-v1 would need A4 and its own approval.
+- Vectors, computed by an independent implementation and pinned by test U6 (`relay/test/coord-infra.test.js`):
+
+| Input | SHA-256 |
+|---|---|
+| request key of the nonce `000102030405060708090a0b0c0d0e0f` | `70ef13059ae252c5456ee633e74851262ff772b48e36b62978f537282a6efe72` |
+| recovery commitment of the same nonce | `25010263a1bcada21a8d4d282bca429f29e92308135cb83ee314acee7533ff1c` |
+| code digest of `plsc1-e-000102030405060708090a0b0c0d0e0f` | `b5cf3b185d5bb835f64e2bb5c805b1230ecdfd1d0829f8ce31be7e84bd1263af` |
+| fingerprint of action `code_issue`, principal `r_00112233445566778899aabbccddeeff`, scope `kind:kind_a`, parameters `a` = −12, `b` = the empty string, `c` = U+00E9 U+1F600 | `c64795d669606447470903b9aae8e8183fae4209d86be78a616f4b3ba805d7da` |
 
 ## 11. What the storage-adapter proposal may rely on [DIRECTION]
 
@@ -499,8 +637,9 @@ bodies, user-agent strings or any other personal information the event does not 
   authority, single use of a code, once-only initialization, and the last-steward guard.
 - node:sqlite is the only local test store for now (Task 007 decision D6), and its results are labelled as
   node:sqlite evidence. Atomicity in production needs P2 [VERIFY].
-- Not yet available to rely on: the version, review, decision and shared transaction interfaces (§1.3), replay
-  storage (§9.4), recovery (§7), and the Gazette and Geroprotectors capabilities (DOMAIN).
+- Not yet available to rely on: the version, review, decision and shared transaction interfaces (§1.3), rotation
+  replay (§9.4), recovery (§7), and the Gazette and Geroprotectors capabilities (DOMAIN). Request identity and the
+  protected change (§10.1) exist locally since 008C.1.
 
 ## 12. Consolidation 06 identity endpoints, as this contract changes them
 
@@ -529,8 +668,8 @@ golden vectors in `contracts/canon-v1/vectors.json`:
 - SHA-256 `4c97f66b2dee20bc082fe81863a93e6b7097df6c4f4c42619b9c56531430ff65`;
 - 30 vectors, never regenerated.
 
-`relay/public/_worker.js/canon.js` implements it. No identity operation hashes a canon-v1 document: codes, nonces
-and tokens are not canon-v1 documents.
+`relay/public/_worker.js/canon.js` implements it. No identity operation hashes a canon-v1 document: codes, nonces,
+request fingerprints (§10.1) and tokens are not canon-v1 documents.
 
 [POLICY] The refinements approved on 2026-12-06 are recorded in that README and tested in
 `relay/test/canon.test.js`:
@@ -639,20 +778,20 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 
 | # | Item | Recommendation | Blocks | Decide in |
 |---|---|---|---|---|
-| O1 | kind identifiers and how a kind is registered | names fixed with each domain module | BE, GZ | the storage-adapter or first domain proposal |
-| O2 | storage names, code format, hash function, code ids, HTTP paths, request fields and error codes | — | ID, BE, CL | the storage-adapter and endpoint proposals |
-| O3 | whether the bootstrap mode is fixed at issuance (a mode B code bound to a research id) or chosen at redemption; one bootstrap secret, or one per kind | bind at issuance; prefer mode B in the pilot | BE | the bootstrap proposal |
-| O4 | who may cancel each type of code; how an issuer finds a code whose issuance response was lost | the issuer or any effective steward of the same kind; the operator for bootstrap codes; list outstanding codes by id, never by code | ID, BE | the identity endpoint proposal |
-| O5 | whether enrollment redemption re-verifies the issuer's authority | yes | BE | the identity endpoint proposal |
-| O6 | an enrollment request carrying an invalid or stale credential | refuse, leaving the code unspent | BE | the identity endpoint proposal |
-| O7 | a role code for a role already held, or for a restricted or suspended redeemer | refuse without spending the code | ID | the identity endpoint proposal |
+| O1 | kind identifiers and how a kind is registered | **Decided (D1):** a migration-controlled registry; each kind in its own reviewed migration (§4.1) | GZ (each kind's name) | each domain's migration |
+| O2 | storage names, code format, hash function, code ids, HTTP paths, request fields and error codes | **Decided (D9):** storage names (migration 0003), code format, digest and ids (§8.1). Still OPEN: HTTP paths, request fields, status codes | ID, BE, CL | the endpoint proposals |
+| O3 | whether the bootstrap mode is fixed at issuance (a mode B code bound to a research id) or chosen at redemption; one bootstrap secret, or one per kind | **Decided (D2):** mode B only, bound at issuance; one `COORD_BOOTSTRAP_SECRET` (§6) | — | — |
+| O4 | who may cancel each type of code; how an issuer finds a code whose issuance response was lost | **Decided (D5):** §4.3, §9.5. Listing codes waits for reads | — | — |
+| O5 | whether enrollment redemption re-verifies the issuer's authority | **Decided (D4):** yes, through the issuing grant (§8.2) | — | — |
+| O6 | an enrollment request carrying an invalid or stale credential | **Decided (D6):** any Authorization header is refused, unvalidated (§8.2) | — | — |
+| O7 | a role code for a role already held, or for a restricted or suspended redeemer | **Decided (D4):** refused without spending the code (§4.5) | — | — |
 | O8 | who grants the executor role, and the executor endpoints | kind stewards, decided with the executor endpoints | none of the above (the executor endpoints only) | the executor proposal |
-| O9 | which operations a restriction covers, the form of its reason, and its duration | every protected operation in the kind; a reason code, never free text; in force until lifted | ID | the identity endpoint proposal |
+| O9 | which operations a restriction covers, the form of its reason, and its duration | **Decided (D7):** every kind-scoped read and change in the kind (§3.2); a reason code; in force until lifted. Restricting and lifting are 008D | — | — |
 | O10 | the operator's mechanism for suspension and reinstatement, and the separately authorized and reviewed recovery procedure | a runbook reviewed on its own, never `ADMIN_KEY` | CL, PA | before production activation |
-| O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | — | BE, CL | the focused enrollment and credential-response security review |
-| O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | — | BE, ID | the focused enrollment and credential-response security review, with O3 and O4 |
-| O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | — | ID (event ids; audit reads need the visibility policy), PA (export and retention) | before the first audited operation; visibility before any audit read |
-| O14 | limits and quotas on code issuance and on failed redemptions | strict D1 counters for issuance; soft throttles for failures | PA | the identity endpoint proposal |
+| O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3, §9.4).** Rotation stays OPEN | CL | the rotation proposal (008D) |
+| O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | **Decided (D2, D5, §9.5)** | — | — |
+| O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | **Event ids decided (D10, §10).** Visibility, export and retention stay OPEN | PA (export and retention); audit reads need the visibility policy | before any audit read; before production |
+| O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements. Failure throttles stay OPEN for the endpoint stage | PA | the endpoint proposal |
 | O15 | the shared version, review, decision and transaction interfaces | — | SK, GZ | a focused review (§1.3) |
 | O16 | canon-v1: A4, A5, Python parity, the Workers runtime | — | SK, GZ, PA | §13 |
 | O17 | whether a project can exist in a kind that is not yet initialized | no | GZ | the first project-creation proposal |
@@ -672,3 +811,19 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 - Confirmed: a project's kind is fixed at creation (§4.1).
 - Confirmed: the Gazette cannot enable `decider_may_review` (§14).
 - Corrected: status `active` is necessary but not sufficient for a replay (§9.4).
+
+**Decisions on the final 008C.1 review (2026-12-11).**
+
+| Decision | Recorded in |
+|---|---|
+| Request fingerprints and the stored digests use the versioned, length-prefixed framing of fixed fields, not canon-v1, and canon-v1's isolation (test G6) is kept. No other general-purpose serialization is introduced | §10.1, §13 |
+| A batch aborted before commit reads as unknown, never as a rollback the store did not confirm; a failure is never classified by D1's error text | §10.1 |
+| The migration-controlled action registry (`coord_actions`), as for kinds | §4.1, §10 |
+| Code lifetimes are configuration (`relay/public/_worker.js/config.js`), each at most its §8.2 limit, which migration 0003 enforces | §8.2 |
+| A kind-scoped change records its scope's kind on its event, and no other | §10.1 |
+| Effects run in the order the integrity rules require | §10.1 |
+| An ordinary replay returns no credential and has no time window; it needs current authentication and authorization, and its answer is rebuilt only from the event's fields | §10.1 |
+| The enrollment recovery window stays exactly 900 seconds and is never extended; no credential recovery is indefinite | §9.4 |
+| Correction made in the review: each principal runs only its own actions (the bootstrap secret `bootstrap_issue` and `bootstrap_cancel`, an enrollment `enroll`, a research credential every other action). Without it, an enrollment could redeem a bootstrap code or renounce a grant as the bound identity, and the bootstrap secret could revoke a grant | §10.1 |
+| Correction made in the review: an effect is an INSERT, UPDATE or DELETE. A SELECT left `changes()` at the guard's count, so it passed an assertion of one row having changed nothing | §10.1 |
+| The view's join to `coord_kind_init` stays. The mutant that drops it, and the one that drops the bootstrap-type check of the initialization rule, change no test outcome. The Phase B explanation rests on foreign-key enforcement (`coord_roles.kind` references `coord_kind_init`), which is unverified on deployed D1. A probe with foreign keys off found that the triggers alone also refuse every path to a grant or role code in an uninitialized kind, since a kind's first grant needs its bootstrap redemption. That too is node:sqlite evidence only | §10.1 [VERIFY], §15 |

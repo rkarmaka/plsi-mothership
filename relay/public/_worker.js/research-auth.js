@@ -6,6 +6,7 @@ import { bearer, fail } from './http.js';
 import { b64url, enc, same } from './sign.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
 import { SCHEMA_VERSION, schemaConsistent } from './coord.js';
+import { coordKey } from './coord-keys.js';
 
 // COORD §3.1: 'r_' and 32 lowercase hex digits (16 random bytes). The CHECKs in migrations/0002 must agree with these
 // two numbers.
@@ -24,47 +25,14 @@ const TOKEN = new RegExp(`^plsr1\\.([A-Za-z0-9_-]{${b64len(PAYLOAD_BYTES[0])},${
 const PAYLOAD = new RegExp(`^(r_[0-9a-f]{${RID_HEX}}):([1-9][0-9]{0,${TV_DIGITS - 1}})$`);
 // The shortest and the longest token: 'plsr1.' + payload + '.' + signature.
 export const TOKEN_LENGTH = Object.freeze(PAYLOAD_BYTES.map((n) => 7 + b64len(n) + b64len(SIG_BYTES)));
-const KIND = /^[a-z][a-z0-9_]{0,31}$/; // the coord_restrictions.kind CHECK; which kinds exist is not decided (O1)
+// The coord_restrictions.kind and coord_kinds.kind format. Whether a kind is registered is checked inside the
+// change's transaction (coord-op.js), never here.
+const KIND = /^[a-z][a-z0-9_]{0,31}$/;
 
-// RESEARCH_TOKEN_SECRET: 32 to 64 bytes as lowercase hex, from a CSPRNG (`openssl rand -hex 32`). Only the format is
-// checked: the worker cannot tell whether the bytes were drawn at random. It must share no key material with these
-// secrets, compared as HMAC uses a key (one over 64 bytes is hashed, a shorter one zero-padded to 64) and in every
-// reading of their text: as UTF-8, as hex and as base64. The bootstrap secret joins this list when it exists.
-const SECRET = /^(?:[0-9a-f]{2}){32,64}$/;
-const OTHERS = ['TOKEN_HMAC_SECRET', 'ADMIN_KEY', 'INTAKE_KEY', 'MOTHERSHIP_SENDER_KEY', 'TURNSTILE_SECRET_KEY'];
-
-const hexBytes = (text) => Uint8Array.from(text.match(/../g), (h) => parseInt(h, 16));
+// RESEARCH_TOKEN_SECRET: its format, and that it shares no key material with COORD_BOOTSTRAP_SECRET or a WIRE secret,
+// are checked by coord-keys.js.
 const binBytes = (bin) => Uint8Array.from(bin, (c) => c.charCodeAt(0));
 const unpadded = (s) => s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4);
-
-function readings(text) {
-  const out = [enc.encode(text)];
-  if (/^(?:[0-9a-f]{2})+$/i.test(text)) out.push(hexBytes(text.toLowerCase()));
-  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) {
-    try { out.push(binBytes(atob(unpadded(text.replace(/=+$/, ''))))); } catch { /* not base64 */ }
-  }
-  return out;
-}
-
-async function hmacBlock(bytes) {
-  const block = new Uint8Array(64);
-  block.set(bytes.length > 64 ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)) : bytes);
-  return b64url(block);
-}
-
-// The research HMAC key, or null when the secret is missing, malformed or shares material with another secret.
-async function researchKey(env) {
-  const text = env.RESEARCH_TOKEN_SECRET;
-  if (typeof text !== 'string' || !SECRET.test(text)) return null;
-  const key = hexBytes(text);
-  const mine = await hmacBlock(key);
-  for (const name of OTHERS) {
-    const other = env[name];
-    if (typeof other !== 'string' || !other) continue;
-    for (const bytes of readings(other)) if (same(mine, await hmacBlock(bytes))) return null;
-  }
-  return key;
-}
 
 // The bytes of unpadded base64url text, or null: the bytes must encode back to exactly this text, so no second
 // spelling of the same bytes (spare low bits set) passes.
@@ -87,7 +55,7 @@ const CREDENTIALS = new WeakSet(); // only credential() adds to it
 // is missing, malformed or reused) comes before the header is read; every bad token is the same 401 unauthorized.
 export async function credential(request, env) {
   let key;
-  try { key = await researchKey(env); } catch { return fail('coord_unavailable', 503); }
+  try { key = await coordKey(env, 'RESEARCH_TOKEN_SECRET'); } catch { return fail('coord_unavailable', 503); }
   if (!key) return fail('coord_not_configured', 503);
   const parts = TOKEN.exec(bearer(request));
   const payload = parts && PAYLOAD.exec(ascii(exactB64url(parts[1])) ?? '');
@@ -123,6 +91,19 @@ function scopeKind(s) {
 }
 
 const STATUS = { revoked: ['identity_revoked', 401], suspended: ['identity_suspended', 403] };
+
+// Why COORD §3.4 steps 1 and 2 fail, as [error, status], or null when they hold: the stored identity row ({tv, status},
+// or undefined), the credential's version and whether a restriction applies. The one precedence for reads (identity)
+// and changes (coord-op.js): an unknown identity or a version above the stored one, a version below it, revoked,
+// suspended, restricted in the kind.
+export function actorRefusal(row, tv, restricted) {
+  if (!row || tv > row.tv) return ['unauthorized', 401];
+  if (tv < row.tv) return ['credential_outdated', 401];
+  if (row.status !== 'active') return STATUS[row.status];
+  if (restricted) return ['identity_restricted', 403];
+  return null;
+}
+
 const wellFormed = (row, rid) => row?.rid === rid && typeof row.handle === 'string' && Number.isSafeInteger(row.tv)
   && row.tv >= 1 && ['active', 'suspended', 'revoked'].includes(row.status);
 
@@ -155,12 +136,13 @@ export async function identity(cred, scope, binding) {
     return fail('coord_unavailable', 503);
   }
   const row = rows[0];
-  if (!row || tv > row.tv) return fail('unauthorized', 401);
-  if (tv < row.tv) return fail('credential_outdated', 401);
-  if (row.status !== 'active') return fail(...STATUS[row.status]);
-  if (restricted.length) return fail('identity_restricted', 403);
+  const refusal = actorRefusal(row, tv, restricted.length > 0);
+  if (refusal) return fail(...refusal);
   return Object.freeze({ rid, handle: row.handle, tv, status: row.status });
 }
+
+const CHECKS = new WeakSet(); // only actorCheck() adds to it
+export const isActorCheck = (x) => CHECKS.has(x);
 
 const ACTIVE = 'EXISTS (SELECT 1 FROM coord_identities '
   + "WHERE rid = @actor_rid AND tv = @actor_tv AND status = 'active')";
@@ -171,7 +153,7 @@ const UNRESTRICTED = 'NOT EXISTS (SELECT 1 FROM coord_restrictions WHERE rid = @
 // It is not authorization: the operation still needs role authority (step 3) and its own guards (step 4), and an
 // identity-scope check alone authorizes no operation. Returns a frozen {sql, values, bind}: sql is one parenthesized
 // condition; values are named actor_*; bind(own) adds them to the operation's own values, which may not use that
-// prefix, so no request value can stand in for the actor.
+// prefix, so no request value can stand in for the actor. isActorCheck() recognizes the result.
 export function actorCheck(cred, scope) {
   const { rid, tv } = branded(cred);
   const kind = scopeKind(scope);
@@ -184,5 +166,7 @@ export function actorCheck(cred, scope) {
     }
     return { ...own, ...values };
   };
-  return Object.freeze({ sql, values, bind });
+  const check = Object.freeze({ sql, values, bind });
+  CHECKS.add(check);
+  return check;
 }

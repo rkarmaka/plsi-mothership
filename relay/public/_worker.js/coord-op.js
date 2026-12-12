@@ -1,0 +1,238 @@
+// Protected changes (contracts/COORD.md §3.4, §10, §10.1): one change, one guarded batch, one audit event. No route
+// uses it yet. The batch, in order:
+//   0. the guard: an INSERT of the audit event that adds its row only when every check holds;
+//   1. the diagnosis: a SELECT of each check and of any event already holding this request key. It explains the
+//      outcome and decides nothing;
+//   then each effect, which reads this attempt's event and copies its values, followed by an assertion that it
+//   changed exactly its declared rows (none when the guard refused); then the post-conditions, if any.
+// A failing assertion aborts the whole batch before it commits. Nothing read before the batch decides anything.
+import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
+import { SCHEMA_EXACT } from './coord.js';
+import { requestFingerprint, requestKey } from './coord-codes.js';
+import { newId } from './coord-ids.js';
+import { actorRefusal, isActorCheck } from './research-auth.js';
+
+// For effects: `FROM ${CURRENT}` reads this attempt's event as ev, and no row when the guard refused. Reading the
+// event by its key alone would also find an earlier attempt's event.
+export const CURRENT = 'coord_events AS ev WHERE ev.key = @key AND ev.attempt = @attempt';
+const MINE = 'EXISTS (SELECT 1 FROM coord_events WHERE key = @key AND attempt = @attempt)';
+
+// The principals besides a research credential (an actorCheck()). The caller has verified the bootstrap secret, or
+// refused any Authorization header for an enrollment, before calling.
+export const BOOTSTRAP = Object.freeze({ principal: 'bootstrap' });
+export const ENROLLMENT = Object.freeze({ principal: 'enrollment' });
+
+// The actions of the two principals without a research credential, and theirs alone (COORD §6, §8.2; D2, D6): the
+// bootstrap secret issues and cancels operator codes and nothing else, and an enrollment only enrolls. A credential
+// runs any other registered action; its operation adds the role authority (§3.4 step 3). Migration 0003's triggers
+// read an event's actor as authenticated, so this keeps a change without a credential from acting as its subject.
+const OWN_ACTIONS = Object.freeze({ bootstrap: Object.freeze(['bootstrap_issue', 'bootstrap_cancel']),
+  enrollment: Object.freeze(['enroll']) });
+const NOT_FOR_CREDENTIALS = Object.freeze([...OWN_ACTIONS.bootstrap, ...OWN_ACTIONS.enrollment]);
+
+const MAX_STATEMENTS = 16; // coord-store.js
+const RESERVED = /^(key|attempt|event_id|fingerprint|action|scope_kind|actor_\w*)$/;
+const ERROR = /^[a-z][a-z0-9_]{0,63}$/;
+const KIND = /^[a-z][a-z0-9_]{0,31}$/;
+const EVENT_FIELDS = ['subject', 'kind', 'role', 'code_id', 'grant_id', 'commitment'];
+// The target of an effect's INSERT, UPDATE or DELETE: never the events or the assertion view.
+const WRITES_GUARDS = new RegExp('^\\s*(INSERT\\s+(OR\\s+\\w+\\s+)?INTO|UPDATE(\\s+OR\\s+\\w+)?'
+  + '|DELETE\\s+FROM|REPLACE\\s+INTO)\\s+coord_(events|assert)\\b', 'i');
+// An effect is an INSERT, UPDATE or DELETE. changes() is the row count of the last such statement to complete, so
+// after a SELECT or WITH ... SELECT it still holds an earlier one's (for the first effect, the guard's 1), and the
+// effect's assertion would count rows it never changed.
+const DML = /^\s*(INSERT|UPDATE|DELETE)\b/i;
+
+const plain = (o) => o !== null && typeof o === 'object'
+  && [Object.prototype, null].includes(Object.getPrototypeOf(o));
+const sqlText = (s) => typeof s === 'string' && s.length > 0;
+
+function scopeKind(s) {
+  const keys = plain(s) ? Object.keys(s).sort().join() : '';
+  if (keys === 'scope' && s.scope === 'identity') return null;
+  if (keys === 'kind,scope' && s.scope === 'kind' && typeof s.kind === 'string' && KIND.test(s.kind)) return s.kind;
+  throw new TypeError('an explicit scope is required');
+}
+
+function principalOf(by, scope, event) {
+  if (isActorCheck(by)) {
+    if (scope !== undefined) throw new TypeError('a credential carries its own scope');
+    return { name: by.values.actor_rid, kind: by.values.actor_kind ?? null, actor: '@actor_rid', check: by,
+      may: (action) => !NOT_FOR_CREDENTIALS.includes(action) };
+  }
+  if (by === BOOTSTRAP) {
+    return { name: 'bootstrap', kind: scopeKind(scope), actor: "'bootstrap'", check: null,
+      may: (action) => OWN_ACTIONS.bootstrap.includes(action) };
+  }
+  if (by === ENROLLMENT) {
+    if (!sqlText(event.subject)) throw new TypeError('an enrollment acts as its new subject');
+    return { name: 'enrollment', kind: scopeKind(scope), actor: `(${event.subject})`, check: null,
+      may: (action) => OWN_ACTIONS.enrollment.includes(action) };
+  }
+  throw new TypeError('a principal: actorCheck(), BOOTSTRAP or ENROLLMENT');
+}
+
+// The values a statement names, from all the change's values.
+function pick(sql, values) {
+  const out = {};
+  for (const [, name] of sql.matchAll(/@([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    if (!Object.hasOwn(values, name)) throw new TypeError('a statement names a value the change does not have');
+    out[name] = values[name];
+  }
+  return out;
+}
+
+function validated(spec) {
+  if (!plain(spec)) throw new TypeError('a change spec');
+  const { action, by, scope, nonce, params = {}, values = {}, from = [], event = {}, checks = [], effects,
+    post = [] } = spec;
+  if (typeof action !== 'string' || !plain(values) || !plain(event) || !Array.isArray(from)
+    || !Array.isArray(checks) || !Array.isArray(effects) || !effects.length || !Array.isArray(post)) {
+    throw new TypeError('a change spec');
+  }
+  if (Object.keys(values).some((k) => RESERVED.test(k))) throw new TypeError('reserved value name');
+  if (Object.keys(event).some((k) => !EVENT_FIELDS.includes(k) || !sqlText(event[k]))) {
+    throw new TypeError('event field');
+  }
+  if (!from.every((j) => sqlText(j) && /^LEFT JOIN\s/.test(j))) throw new TypeError('each join is a LEFT JOIN');
+  const checkOk = (c) => plain(c) && ERROR.test(c.error) && sqlText(c.sql) && [undefined, true].includes(c.replay);
+  if (!checks.every(checkOk)) throw new TypeError('a check is {error, sql, replay?}');
+  for (const e of effects) {
+    const rowsOk = (Number.isSafeInteger(e?.rows) && e.rows >= 0) || sqlText(e?.rows);
+    if (!plain(e) || !sqlText(e.sql) || !rowsOk || !DML.test(e.sql) || !e.sql.includes(CURRENT)
+      || WRITES_GUARDS.test(e.sql)) {
+      throw new TypeError('an effect is {sql, rows}: an INSERT, UPDATE or DELETE that reads CURRENT and writes no '
+        + 'event or assertion');
+    }
+  }
+  if (!post.every(sqlText)) throw new TypeError('a post-condition is SQL');
+  if (2 + 2 * effects.length + (post.length ? 1 : 0) > MAX_STATEMENTS) throw new TypeError('too many statements');
+  return { action, by, scope, nonce, params, values, from, event, checks, effects, post };
+}
+
+const refused = (error) => ({ ok: false, outcome: 'refused', error });
+const inconsistent = (violation) => ({ ok: false, outcome: 'inconsistent', violation });
+const badDiagnosis = () => new CommittedViolation('bad_diagnosis');
+const eventOf = (d) => Object.freeze({ id: d.ev_id, at: d.ev_at, actor: d.ev_actor, subject: d.ev_subject,
+  kind: d.ev_kind, role: d.ev_role, code_id: d.ev_code_id, grant_id: d.ev_grant_id });
+
+// The outcome from the guard's row count and the diagnosis. The guard decided; the diagnosis must agree with it.
+function explain({ applied, results }, checks, who) {
+  const rows = results[1].rows;
+  if (rows.length !== 1) throw badDiagnosis();
+  const d = rows[0];
+  const holds = checks.map((_, i) => d[`c${i}`]);
+  if (!holds.every((v) => v === 0 || v === 1)) throw badDiagnosis();
+  if (applied) {
+    if (d.ev_mine !== 1 || holds.includes(0)) throw badDiagnosis();
+    return { ok: true, outcome: 'applied', event: eventOf(d) };
+  }
+  if (d.ev_mine === 1) throw badDiagnosis();
+  for (const [i, c] of checks.entries()) {
+    if (c.key) {
+      if ((holds[i] === 0) !== (d.ev_id !== null)) throw badDiagnosis();
+      if (d.ev_id === null) continue;
+      // The same request committed earlier: answered from its event, but only while every check of current
+      // authentication and authority still holds. A historical event grants nothing now.
+      if (d.ev_same !== 1) return refused('request_reused');
+      const lapsed = checks.findIndex((x, j) => j > i && x.replay && holds[j] !== 1);
+      return lapsed < 0 ? { ok: true, outcome: 'replayed', event: eventOf(d) } : refused(checks[lapsed].error);
+    }
+    if (holds[i] === 1) continue;
+    if (!c.actor) return refused(c.error);
+    const row = d.actor_tv === null ? undefined : { tv: d.actor_tv, status: d.actor_status };
+    const why = actorRefusal(row, who.check.values.actor_tv, d.actor_restricted === 1);
+    if (!why) throw badDiagnosis();
+    return refused(why[0]);
+  }
+  throw badDiagnosis(); // the guard refused although every check holds
+}
+
+// The guard, the diagnosis and the effects with their assertions, as SQL with @names.
+function statementsOf(s, who, checks) {
+  const joins = s.from.join(' ');
+  // A kind-scoped change records its scope's kind; an identity-scoped one, what the operation gives.
+  const sources = { ...s.event, ...(who.kind ? { kind: '@scope_kind' } : {}) };
+  const columns = EVENT_FIELDS.map((f) => (sources[f] ? `(${sources[f]})` : 'NULL')).join(', ');
+  const guard = 'INSERT INTO coord_events (id, key, fingerprint, attempt, at, actor, action, subject, kind, role, '
+    + 'code_id, grant_id, commitment) SELECT @event_id, @key, @fingerprint, @attempt, clock.now, '
+    + `${who.actor}, @action, ${columns} FROM (SELECT unixepoch() AS now) AS clock ${joins} `
+    + `WHERE ${checks.map((c) => `(${c.sql})`).join(' AND ')}`;
+  // The diagnosis reads the clock the guard used when it applied, so a time check cannot flip between the two.
+  const actorColumns = who.check ? ', actor_row.tv AS actor_tv, actor_row.status AS actor_status, '
+    + `${who.kind ? 'EXISTS (SELECT 1 FROM coord_restrictions WHERE rid = @actor_rid AND kind = @actor_kind)' : '0'}`
+    + ' AS actor_restricted' : '';
+  const diagnosis = `SELECT ${checks.map((c, i) => `coalesce((${c.sql}), 0) AS c${i}`).join(', ')}, `
+    + 'prior.id AS ev_id, prior.attempt IS @attempt AS ev_mine, '
+    + '(prior.fingerprint IS @fingerprint AND prior.action IS @action) AS ev_same, prior.at AS ev_at, '
+    + 'prior.actor AS ev_actor, prior.subject AS ev_subject, prior.kind AS ev_kind, prior.role AS ev_role, '
+    + `prior.code_id AS ev_code_id, prior.grant_id AS ev_grant_id${actorColumns} `
+    + 'FROM (SELECT coalesce((SELECT at FROM coord_events WHERE key = @key AND attempt = @attempt), unixepoch()) '
+    + 'AS now) AS clock LEFT JOIN coord_events AS prior ON prior.key = @key'
+    + (who.check ? ' LEFT JOIN coord_identities AS actor_row ON actor_row.rid = @actor_rid' : '')
+    + ` ${joins}`;
+  const counted = (rows) => 'INSERT INTO coord_assert (ok) SELECT changes() = '
+    + `CASE WHEN ${MINE} THEN (${rows}) ELSE 0 END`;
+  const post = s.post.length
+    ? [`INSERT INTO coord_assert (ok) SELECT NOT ${MINE} OR (${s.post.map((p) => `(${p})`).join(' AND ')})`] : [];
+  return [guard, diagnosis, ...s.effects.flatMap((e) => [e.sql, counted(e.rows)]), ...post];
+}
+
+// Runs one protected change on the COORD_DB binding. spec:
+//   action   a registered action (coord_actions)
+//   by       actorCheck(credential, scope), BOOTSTRAP or ENROLLMENT; scope ({scope: 'identity'} or {scope: 'kind',
+//            kind}) for BOOTSTRAP and ENROLLMENT only, since a credential's check carries its own. BOOTSTRAP runs
+//            bootstrap_issue and bootstrap_cancel only, ENROLLMENT enroll only, and a credential none of the three
+//   nonce    the request nonce (parseNonce); params: the request's parameters for its fingerprint (secrets as digests)
+//   values   the change's own bound values; from: LEFT JOINs, each matching at most one row
+//   event    SQL for the event's subject, role, code_id, grant_id and commitment, and its kind when identity-scoped
+//   checks   [{error, sql, replay?}] in precedence order; replay: also required to answer a replay
+//   effects  [{sql, rows}]: sql reads FROM ${CURRENT}; rows: the exact count when applied (a number or SQL)
+//   post     SQL conditions that must hold after the effects when the change applied
+// Returns {ok: true, outcome: 'applied' | 'replayed', event}, or {ok: false, outcome} with outcome 'refused' (error:
+// nothing changed), 'unavailable' (nothing was sent), 'unknown' (the store failed; the change may have committed:
+// send the identical request again, never a new nonce) or 'inconsistent' (violation: the batch committed and broke
+// an invariant; it is not retried). A defective spec or statement throws before anything is sent.
+export async function protectedChange(binding, spec) {
+  const s = validated(spec);
+  const who = principalOf(s.by, s.scope, s.event);
+  if (!who.may(s.action)) throw new TypeError('the principal may not run this action');
+  if (who.kind && s.event.kind !== undefined) throw new TypeError('a kind-scoped change records its scope kind');
+  const pending = [requestKey(s.nonce), requestFingerprint({ action: s.action, principal: who.name,
+    scope: who.kind ? `kind:${who.kind}` : 'identity', params: s.params })];
+  let key;
+  let fingerprint;
+  try {
+    [key, fingerprint] = await Promise.all(pending);
+  } catch {
+    return { ok: false, outcome: 'unavailable' };
+  }
+  const checks = [
+    { error: 'coord_schema_mismatch', sql: SCHEMA_EXACT, replay: true },
+    ...(who.kind ? [{ error: 'kind_unsupported', replay: true,
+      sql: 'EXISTS (SELECT 1 FROM coord_kinds WHERE kind = @scope_kind)' }] : []),
+    ...(who.check ? [{ error: 'actor', sql: who.check.sql, replay: true, actor: true }] : []),
+    { error: 'request_reused', key: true,
+      sql: 'NOT EXISTS (SELECT 1 FROM coord_events WHERE key = @key AND attempt IS NOT @attempt)' },
+    ...s.checks.map((c) => ({ error: c.error, sql: c.sql, replay: c.replay === true })),
+  ];
+  const own = who.check ? who.check.bind(s.values) : { ...s.values };
+  const all = { ...own, key, event_id: newId('e'), fingerprint, action: s.action,
+    ...(who.kind ? { scope_kind: who.kind } : {}) };
+  const sql = statementsOf(s, who, checks);
+  const build = (attempt) => sql.map((text) => stmt(text, pick(text, { ...all, attempt })));
+  let result;
+  try {
+    result = await store(binding).guarded(key, build);
+  } catch (e) {
+    if (e instanceof CommittedViolation) return inconsistent(e.code);
+    if (e instanceof StoreError && e.code === 'store_failed') return { ok: false, outcome: 'unknown' };
+    throw e;
+  }
+  try {
+    return explain(result, checks, who);
+  } catch (e) {
+    if (e instanceof CommittedViolation) return inconsistent(e.code);
+    throw e;
+  }
+}

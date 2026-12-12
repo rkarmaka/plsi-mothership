@@ -13,6 +13,7 @@ const MESSAGES = {
   bad_result: 'the store reported success with an unreadable result',
   guard_rows: 'the guard added more than one row; the batch committed',
   unguarded_effect: 'an effect changed rows although the guard refused; the batch committed',
+  bad_diagnosis: 'the batch committed, but its diagnosis is unreadable or disagrees with the guard',
 };
 
 // No success was reported. bad_statement: refused, nothing was sent. store_failed: the outcome is unknown. D1 documents
@@ -28,8 +29,8 @@ export class StoreError extends Error {
 }
 
 // The store reported success, so a batch committed, but the result breaks an adapter invariant: bad_result,
-// guard_rows or unguarded_effect. A coding or platform error found after the fact; it undoes nothing and is never
-// retried.
+// guard_rows, unguarded_effect, or bad_diagnosis (from the protected-change runner, coord-op.js). A coding or platform
+// error found after the fact; it undoes nothing and is never retried.
 export class CommittedViolation extends Error {
   constructor(code) {
     super(MESSAGES[code]);
@@ -41,6 +42,8 @@ export class CommittedViolation extends Error {
 const refused = () => new StoreError('bad_statement');
 const MAX_NAMES = 100; // D1: bound parameters per statement
 const MAX_SQL_BYTES = 100_000; // D1: statement length
+const MAX_VALUE_BYTES = 1024; // COORD policy (D11): a bound string, measured in UTF-8 bytes
+const MAX_STATEMENTS = 16; // COORD policy (D11): statements in one batch
 const KINDS = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH']);
 const NAME = /[A-Za-z_][A-Za-z0-9_]*/y;
 const BUILT = new WeakMap(); // statement -> {kind, named: Map(name -> value)}; only stmt() adds to it
@@ -80,13 +83,14 @@ function translate(sql) {
 }
 
 const bindable = (v) => v === null
-  || (typeof v === 'string' && v.isWellFormed())
+  || (typeof v === 'string' && v.isWellFormed() && enc.encode(v).length <= MAX_VALUE_BYTES)
   || (typeof v === 'number' && Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v)));
 const plain = (o) => o !== null && typeof o === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(o));
 
 // A frozen {sql, params}: '@name' placeholders become '?N'. One statement of kind SELECT, INSERT, UPDATE, DELETE or
-// WITH; no ';' or '?' anywhere. Values are null, well-formed strings or finite numbers (whole numbers only when safe);
-// every name needs a value and every value a name. At most 100 names and 100,000 bytes of SQL (D1's limits).
+// WITH; no ';' or '?' anywhere. Values are null, well-formed strings of at most 1,024 UTF-8 bytes or finite numbers
+// (whole numbers only when safe); every name needs a value and every value a name. At most 100 names and 100,000
+// bytes of SQL (D1's limits).
 export function stmt(sql, values = {}) {
   if (typeof sql !== 'string' || !sql.isWellFormed() || /[;?]/.test(sql) || !plain(values)) throw refused();
   const kind = /^\s*([A-Za-z]+)/.exec(sql)?.[1].toUpperCase();
@@ -112,7 +116,8 @@ const resultOf = (r) => {
 
 export function store(binding) {
   const checked = (statements) => {
-    if (!Array.isArray(statements) || !statements.length || !statements.every((s) => BUILT.has(s))) throw refused();
+    if (!Array.isArray(statements) || !statements.length || statements.length > MAX_STATEMENTS
+      || !statements.every((s) => BUILT.has(s))) throw refused();
     return statements;
   };
   const bound = (s) => binding.prepare(s.sql).bind(...s.params);
@@ -125,7 +130,7 @@ export function store(binding) {
     return resultOf(r).rows;
   }
 
-  // One D1 batch: one transaction, all or nothing. [{rows, changes}] in statement order.
+  // One D1 batch of at most 16 statements: one transaction, all or nothing. [{rows, changes}] in statement order.
   async function batch(statements) {
     checked(statements);
     let out;

@@ -13,12 +13,16 @@ const refuse = (why) => { throw new Error(`D1_ERROR: ${why}`); };
 
 // migrate: apply relay/migrations/ in order (an operator's job in production, never a request's). schema: extra
 // test-only tables. down: every call fails, as when D1 is unavailable. calls counts prepare(), batch() and all().
+// now: the service clock in seconds, read by unixepoch() with no argument (statements, views and triggers alike);
+// null reads the real clock. unixepoch() with arguments is SQLite's own. between: called between the statements of a
+// batch, so a test can move the clock from one statement to the next.
 export function fakeD1({ migrate = true, schema = '' } = {}) {
   const db = new DatabaseSync(':memory:');
+  const control = { down: false, calls: 0, now: null, between: null };
+  db.function('unixepoch', () => control.now ?? Math.floor(Date.now() / 1000));
   if (migrate) for (const f of migrations()) db.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
   if (schema) db.exec(schema);
   const total = () => db.prepare('SELECT total_changes() AS n').get().n;
-  const control = { down: false, calls: 0 };
 
   function run({ sql, values }) {
     const wanted = Math.max(0, ...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])));
@@ -50,7 +54,10 @@ export function fakeD1({ migrate = true, schema = '' } = {}) {
       if (control.down) refuse('unavailable');
       db.exec('BEGIN IMMEDIATE');
       try {
-        const out = statements.map(run);
+        const out = statements.map((s, i) => {
+          if (i && control.between) control.between(i);
+          return run(s);
+        });
         db.exec('COMMIT');
         return out;
       } catch (e) {

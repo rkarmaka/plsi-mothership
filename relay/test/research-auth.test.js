@@ -251,6 +251,25 @@ test('A6 a research id is r_ and 32 lowercase hex digits (128 bits) in credentia
   assert.equal(d1.raw.prepare('SELECT count(*) AS n FROM coord_identities').get().n, valid.length);
 });
 
+test('A7 RESEARCH_TOKEN_SECRET shares no material with COORD_BOOTSTRAP_SECRET, in any reading: 503 before the header', async () => {
+  const bytes = Buffer.from(RSECRET, 'hex');
+  // The same text, the same bytes in another encoding, or the same HMAC key in effect (zero padding).
+  for (const shared of [RSECRET, RSECRET.toUpperCase(), bytes.toString('base64'), bytes.toString('base64url'),
+    bytes.toString('base64').replace(/=+$/, ''), RSECRET + '00'.repeat(8)]) {
+    const d1 = open();
+    const e = env({ COORD_DB: d1, COORD_BOOTSTRAP_SECRET: shared });
+    for (const h of [`Bearer ${token(A, 1)}`, 'Bearer garbage', undefined]) {
+      await refused(await credential(request(h), e), 503, 'coord_not_configured');
+    }
+    assert.equal(d1.control.calls, 0);
+  }
+  // A distinct bootstrap secret, well formed or not, leaves research credentials as they were.
+  for (const distinct of [OTHER_KEY, 'not a hex secret', '', undefined]) {
+    const c = await credential(bearing(token(A, 1)), env({ COORD_BOOTSTRAP_SECRET: distinct }));
+    assert.deepEqual({ ...c }, { rid: A, tv: 1 });
+  }
+});
+
 // I: the read-time identity check
 
 test('I1 identity(): outcomes and their precedence; a valid signature is needed before the store is read', async () => {
@@ -291,7 +310,7 @@ test('I1 identity(): outcomes and their precedence; a valid signature is needed 
 });
 
 test('I2 identity(): an inexact schema, a store failure or an unreadable row fails closed with a fixed code', async () => {
-  for (const list of [[1], [2], [1, 2, 3], [], [1, 3]]) {
+  for (const list of [[1], [2], [1, 2], [1, 2, 3, 4], [], [1, 3]]) {
     for (const rows of [[[A, 'alice', 1, 'active']], [[A, 'alice', 1, 'revoked']], []]) {
       const d1 = open(rows);
       d1.raw.exec('DELETE FROM coord_schema');
@@ -310,7 +329,7 @@ test('I2 identity(): an inexact schema, a store failure or an unreadable row fai
   const stub = (row) => ({
     prepare: (sql) => ({ bind: () => ({ sql }) }),
     batch: async (list) => list.map(({ sql }) => ({ meta: { changes: 0 }, results: sql.includes('coord_schema')
-      ? [{ version: 1 }, { version: 2 }] : sql.includes('coord_identities') ? [].concat(row) : [] })),
+      ? [{ version: 1 }, { version: 2 }, { version: 3 }] : sql.includes('coord_identities') ? [].concat(row) : [] })),
   });
   const good = { rid: A, handle: 'alice', tv: 1, status: 'active' };
   assert.deepEqual({ ...(await identity(await cred(), IDENTITY, stub(good))) }, good);

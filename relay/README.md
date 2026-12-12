@@ -10,7 +10,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | Module | Job |
 |---|---|
 | `index.js` | entry: the `ROUTES` table (method, KV need, enrollment gate, D1 need) and dispatch; anything else goes to the static assets |
-| `config.js` | every tunable: lifetimes (`TTL`), body caps (`MAX`), rate limits (`LIMITS`) |
+| `config.js` | every tunable: lifetimes (`TTL`), body caps (`MAX`), rate limits (`LIMITS`); COORD code lifetimes, the recovery window and issuance quotas (`COORD`) |
 | `join.js` | `/join/issue` and `/enroll`: one-time enroll codes for an install token |
 | `invites.js` | `/admin/invite`, `/admin/invite/status` and `/pro/claim`: one-time professional invites |
 | `relay.js` | `/relay`: kind gate, parking, the `relay_ref` forward |
@@ -26,6 +26,11 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
 | `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check and the actor check for a guard; no route uses it yet |
+| `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET` and `COORD_BOOTSTRAP_SECRET`, their format and that they share no key material |
+| `coord-ids.js` | random `r_`, `e_`, `g_` and `c_` ids |
+| `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
+| `coord-authority.js` | SQL conditions over `coord_effective_roles`: role held, grant effective, last steward (COORD §4.4, §5) |
+| `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1); no route uses it yet |
 
 ## Parking and forwarding
 
@@ -52,10 +57,15 @@ route uses research credentials. When it is set, it is 32 to 64 bytes from a cry
 written as lowercase hex (`openssl rand -hex 32`), and the HMAC key is the decoded bytes. The worker checks the format
 only: it cannot tell whether the bytes were drawn at random. It must be a new value. The worker refuses one that shares
 key material with `TOKEN_HMAC_SECRET`, `ADMIN_KEY`, `INTAKE_KEY`, `MOTHERSHIP_SENDER_KEY` or `TURNSTILE_SECRET_KEY`,
-compared as HMAC uses a key and in the UTF-8, hex and base64 readings of their text. Missing, malformed or reused, it
-makes research authentication answer 503 `coord_not_configured`. Never echo or log it. Changing it invalidates every
-research credential at once and, with no recovery (COORD §9.3), ends every identity's access: a response to
-compromise only.
+compared as HMAC uses a key and in the UTF-8, hex and base64 readings of their text, and with
+`COORD_BOOTSTRAP_SECRET`. Missing, malformed or reused, it makes research authentication answer 503
+`coord_not_configured`. Never echo or log it. Changing it invalidates every research credential at once and, with no
+recovery (COORD §9.3), ends every identity's access: a response to compromise only.
+
+`COORD_BOOTSTRAP_SECRET` (the operator's bootstrap secret, COORD §6) is set in no environment either, and no code uses
+it yet (bootstrap is 008C.2). It has the same format and the same rule: `coord-keys.js` refuses it when it shares key
+material with `RESEARCH_TOKEN_SECRET` or a WIRE secret, either way round. It grants no scientific authority: it issues
+and cancels operator codes only.
 
 ## Coordination store
 
@@ -67,9 +77,10 @@ fails. An operator applies migrations; no request does.
 
 All SQL is written in the code. `stmt(sql, values)` turns `@name` into `?N` and refuses, before anything is sent: a
 statement other than SELECT, INSERT, UPDATE, DELETE or WITH; `;` or `?` anywhere; `:name`, `$name`, comments, `` ` ``
-or `[` outside quotes; a missing or unused value; a value other than null, a well-formed string or a finite number
-(whole numbers only when safe); more than 100 names or 100,000 bytes. These checks are textual, not a SQL parser,
-an authorization check or a sandbox, and they cannot tell whether a statement is right.
+or `[` outside quotes; a missing or unused value; a value other than null, a well-formed string of at most 1,024 UTF-8
+bytes or a finite number (whole numbers only when safe); more than 100 names or 100,000 bytes. A batch holds at most
+16 statements. These checks are textual, not a SQL parser, an authorization check or a sandbox, and they cannot tell
+whether a statement is right. The 1,024-byte and 16-statement limits are COORD policy (D11), not D1's.
 
 A protected change is one `guarded(key, build)` call, which is one D1 batch. The store draws a fresh random `attempt`
 and calls `build(attempt)` for `[guard, ...effects]`, each binding `@key` and `@attempt`. The guard is an INSERT that
@@ -88,10 +99,10 @@ and act again. The guard table should hold `attempt` as `NOT NULL UNIQUE`.
   prove an effect is conditioned on it, and nothing detects a badly guarded effect when its guard applies, or a guard
   that replaces a replayed key's row.
 
-Outstanding before any protected mutation endpoint is exposed: reconciling a lost response; limits on string values
-and on batch size; a correctness review of each operation's guard SQL; the result shape and `changes` counts of
-deployed D1; atomicity of concurrent batches on deployed D1; a check of the bundled worker (`npm run upload`); and
-Cloudflare gates P1 and P2 (COORD §15).
+Outstanding before any protected mutation endpoint is exposed: a correctness review of each operation's guard SQL;
+the result shape and `changes` counts of deployed D1; atomicity of concurrent batches on deployed D1; a check of the
+bundled worker (`npm run upload`); and Cloudflare gates P1 and P2 (COORD §15). Lost-response reconciliation and the
+value and batch limits now exist locally (below); enrollment recovery is 008C.2.
 
 ## Research identity
 
@@ -165,11 +176,13 @@ Outstanding before research credentials guard any change, in addition to the lis
   ordinary credential recovery (COORD §9.3).
 - **Stolen credentials.** Credentials do not expire, so a stolen one keeps working until the identity rotates (not
   built), is suspended or is revoked.
-- **Audit.** It arrives with the first protected change (COORD §10); its event id scheme is not approved.
+- **Audit.** It arrives with the first protected change (COORD §10); events are `e_` ids (D10, 008C.1).
 - **Evidence.** The tests ran on node:sqlite and Node's WebCrypto only. Nothing here ran on workerd: the local workerd
   runs of Investigation 03 covered its prototype, not this code. Deployed D1 is unverified (P1, P2).
 
-Requirements carried into 008C (enrollment and later). None of them is implemented here:
+Requirements carried into 008C (enrollment and later), as 008B.2 recorded them. 008C.1 (below) supplies the kind
+registry, the protected-change runner (guards, the exact-schema condition, the audit event) and lost-response
+reconciliation for ordinary changes; enrollment and bootstrap (008C.2) still have to meet each of them:
 - **Duplicates are errors.** Inserting an identity whose `rid` or `handle` is already taken raises an error, even with
   `INSERT OR IGNORE` or `ON CONFLICT DO NOTHING`. Enrollment must check that the id and the handle are free inside its
   authoritative transaction, and must not rely on a silent no-op.
@@ -189,6 +202,111 @@ Requirements carried into 008C (enrollment and later). None of them is implement
 - **Audit.** Each protected mutation writes its audit event in the same transaction, so both commit or neither does.
 - **Lost responses.** Reconciliation of lost responses (COORD §9.4, §9.5; O11, O12) must be settled before enrollment
   or bootstrap is exposed.
+
+## Enrollment, roles and audit: shared infrastructure (008C.1)
+
+Migration 0003 (schema version 3) adds the registries, the code and grant records, the audit events and the runner's
+assertion view. It registers no kind: each kind arrives in its own reviewed migration (COORD §4.1, D1). Nothing here
+is on a route, and there is still no bootstrap, enrollment, issuance, redemption, revocation or renunciation (008C.2,
+008C.3).
+
+| Object | Holds |
+|---|---|
+| `coord_kinds`, `coord_actions` | the registries; rows come from migrations only (0003 registers the nine 008C actions) |
+| `coord_events` | the audit events: random `e_` id, request key, fingerprint, the store's attempt, time, actor, action, and subject, kind, role, code id, grant id and recovery commitment when they apply |
+| `coord_kind_init` | a kind's permanent initialization: its first steward, bootstrap code and redeeming event |
+| `coord_codes` | a code's random `c_` id and SHA-256 verification digest (never the text), type, kind, role and bound identity, the issuing grant (NULL for an operator code), lifetime, and its closing |
+| `coord_roles` | grants (`g_`): identity, role, kind, the redeemed code, and the granting and ending events |
+| `coord_effective_roles` (view) | effective authority (COORD §4.4): live grants of active identities not restricted in the grant's kind, in initialized kinds |
+| `coord_assert` (view) | pre-commit assertions: inserting a row whose `ok` is not exactly 1 aborts the batch |
+
+The triggers make every row agree with the event that created or closed it: a code with its issuing event and, for a
+steward's code, a live steward grant in the same kind held by the event's actor; a grant with its own code (same
+kind, role and identity, still outstanding) and, for a bootstrap redemption, the kind's initialization by the same
+event; a closing or an ending with an event of the same code or grant and the right action. Events, kinds, actions
+and initializations are append-only; a code closes once and a grant ends once; nothing is deleted; no executor grant.
+Each insert rule refuses a taken key before conflict resolution, so `INSERT OR REPLACE`, `INSERT OR IGNORE`,
+`REPLACE`, `ON CONFLICT DO NOTHING` and `ON CONFLICT DO UPDATE` all fail on a duplicate; `UPDATE OR REPLACE` cannot
+change a fixed field or take another row's event. Like 0002's, these are integrity rules for application SQL, not a
+security boundary against whoever can write the database. They cannot require that an event has all its effects: the
+runner does that, for the changes it runs.
+
+`protectedChange(COORD_DB, spec)` (`coord-op.js`) runs one change as one `guarded()` batch:
+
+1. the guard inserts the audit event only when every check holds: the exact schema (`SCHEMA_EXACT`, `coord.js`), the
+   kind registered (kind scope), the actor (`actorCheck`, or the `BOOTSTRAP` or `ENROLLMENT` principal), the request
+   key unused, then the operation's own checks in precedence order. A kind-scoped change records its scope's kind.
+   Each principal runs only its own actions (COORD §10.1): `BOOTSTRAP` `bootstrap_issue` and `bootstrap_cancel`,
+   `ENROLLMENT` `enroll`, a credential any other. The triggers read an event's actor as authenticated, so without
+   this an enrollment could act as the identity it names;
+2. the diagnosis reads each check and any event already holding the request key. It decides nothing, and the runner
+   reports no outcome that disagrees with the guard;
+3. each effect, an INSERT, UPDATE or DELETE, reads this attempt's event (`FROM ${CURRENT}`) and copies its values. An
+   assertion follows it: exactly its declared rows when the guard applied, none when it refused. The assertion reads
+   `changes()`, which counts the last INSERT, UPDATE or DELETE's own rows (never a trigger's) and which a SELECT
+   leaves unchanged, so a SELECT is never an effect;
+4. optional post-conditions, asserted when the change applied.
+
+Outcomes: `applied`; `replayed` (the identical request committed earlier, answered from its event, only while the
+current authentication and every check marked `replay` still hold); `refused` with a fixed error code, including
+`request_reused` for a nonce reused with another fingerprint; `unknown` (the store call failed: the change may have
+committed, so the client sends the identical request again, never with a new nonce); `inconsistent` (the batch
+committed but broke an invariant found after commit: not retried); and `unavailable` (the crypto failed, nothing was
+sent). A defective spec throws before anything is sent. A replay answer holds only the event's fields; codes and
+credentials are never reconstructed from it.
+
+Before commit, inside the batch: the guard's checks, one event per change (a second row with the key is an error),
+every effect's row count, the post-conditions and every trigger. After commit, and only as diagnostics: the store's
+`guard_rows` and `unguarded_effect` checks and the diagnosis's agreement. A pre-commit abort rolls the whole batch
+back, but the store reports it as a failed call, so it reads as `unknown` although nothing committed; the identical
+request resolves it. No failure is classified by D1's error text, which is undocumented. A refusing guard stores no
+clock, so an operation checks time only as an upper bound (an expiry); a lower bound could flip before the diagnosis
+and would be reported as `inconsistent` (`bad_diagnosis`).
+
+Request fingerprints and every stored digest use one framing (`coord-codes.js`): a domain string, a zero byte, then
+each field as a 4-byte big-endian length and its UTF-8 bytes, hashed with SHA-256. COORD §10.1 specifies it with its
+vectors (test U6). It frames fixed atoms and is not the COORD document form, which `canon.js` keeps (canon test G6
+keeps the two apart). Using that form here would change G6 and depend on the open identifier-derivation decision
+(COORD §13, A4).
+
+Evidence: node:sqlite and Node's WebCrypto, one call at a time (`test/coord-infra.test.js`; the test clock is
+`control.now` in `test/d1.js`). Unverified until gate P1: triggers, views with INSTEAD OF triggers and the `changes`
+D1 reports for an INSERT into one (it must be 0), the partial unique index, foreign key enforcement, `changes()`
+across the statements of a D1 batch, that `unixepoch()` never decreases between them, and how wrangler applies 0003.
+Concurrent redemptions, bootstraps and last-steward removals need P2.
+
+Requirements carried forward:
+- **008C.2 (bootstrap, enrollment, recovery):** the commit-reveal recovery of COORD §9.4, on the event's
+  `commitment`, writing nothing; an identical initial enrollment answered as committed, with no credential or research
+  id; operator codes refused once their kind is initialized; any Authorization header refused on enrollment; the
+  effect orders initialization, grant, code (bootstrap) and identity, code (enrollment); refusals that let no
+  unauthenticated caller tell code records or identities apart. Also:
+  - `BOOTSTRAP` is passed only after the presented secret has been checked against
+    `coordKey(env, 'COORD_BOOTSTRAP_SECRET')` in constant time. Today the runner trusts its caller for that, and no
+    route reaches it;
+  - a `replayed` result carries the event's actor and subject. For an enrollment those are the new research id, which
+    the endpoint must not return (COORD §9.4);
+  - recovery writes nothing, so it is a read: the 900-second window is one upper-bound comparison on the service
+    clock, never extended, with tests on both sides of the boundary;
+  - each guard checks its code inside the transaction: digest, type, kind, bound identity, outstanding, and
+    `expires_at > clock.now`. The enrollment close rule checks only that the subject's identity exists, so the change
+    must insert that identity (a fresh `newId('r')`, one row) before closing the code (one row);
+  - codes and nonces reach SQL only as digests, ids come only from `newId()`, and checks depend only on the stored
+    state, the bound values and `clock.now`.
+- **008C.3 (roles):** grant-bound role codes, no self-issued code, one outstanding code per target role, the issuer
+  re-checked through its grant at redemption, quotas counted inside the guard. Also: a role redemption inserts the
+  grant and closes the code, one row each and in that order; `code_cancel` and `role_revoke` check the actor's
+  effective steward authority in the guard, because their triggers check only the event (and, for a revocation, that
+  the actor is not the holder); revocation and renunciation keep last-steward protection.
+- **008D:** suspension, restriction and permanent revocation cancel the affected outstanding codes in the same
+  transaction (a variable-count effect with a post-condition, as test R12 shows), and a migration lets
+  `coord_codes_close_matches` accept those actions; the whole-identity last-steward guard (`everyKindKeepsSteward`);
+  restrictions only in initialized kinds; the rotation replay (COORD §9.4, OPEN). `coord_identities` and
+  `coord_restrictions` (0002) have no rule tying a change to its event: their effects are tied to it only by the
+  runner and by review. The operator's suspension mechanism (O10) needs its own principal and decision, never
+  `BOOTSTRAP`.
+- **Retention:** events are append-only. Deleting one would let its identical request apply again, so a retention
+  design must keep request keys and fingerprints for as long as replays are answered.
 
 ## Limits
 
