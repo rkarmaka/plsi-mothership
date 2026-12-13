@@ -8,6 +8,7 @@ import { b64url, enc, same } from './sign.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
 import { SCHEMA_VERSION, schemaConsistent } from './coord.js';
 import { coordKey } from './coord-keys.js';
+import { restrictedIn } from './coord-authority.js';
 
 // COORD §3.1: 'r_' and 32 lowercase hex digits (16 random bytes). The CHECKs in migrations/0002 must agree with these
 // two numbers.
@@ -26,11 +27,11 @@ const TOKEN = new RegExp(`^plsr1\\.([A-Za-z0-9_-]{${b64len(PAYLOAD_BYTES[0])},${
 const PAYLOAD = new RegExp(`^(r_[0-9a-f]{${RID_HEX}}):([1-9][0-9]{0,${TV_DIGITS - 1}})$`);
 // The shortest and the longest token: 'plsr1.' + payload + '.' + signature.
 export const TOKEN_LENGTH = Object.freeze(PAYLOAD_BYTES.map((n) => 7 + b64len(n) + b64len(SIG_BYTES)));
-// The coord_restrictions.kind and coord_kinds.kind format. Whether a kind is registered is checked inside the
-// change's transaction (coord-op.js), never here.
+// The coord_kinds.kind format. Whether a kind is registered is checked inside the change's transaction
+// (coord-op.js), never here.
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
 
-// RESEARCH_TOKEN_SECRET: its format, and that it shares no key material with COORD_BOOTSTRAP_SECRET or a WIRE secret,
+// RESEARCH_TOKEN_SECRET: its format, and that it shares no key material with another COORD secret or a WIRE secret,
 // are checked by coord-keys.js.
 const binBytes = (bin) => Uint8Array.from(bin, (c) => c.charCodeAt(0));
 const unpadded = (s) => s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4);
@@ -126,11 +127,11 @@ const wellFormed = (row, rid) => row?.rid === rid && typeof row.handle === 'stri
   && row.tv >= 1 && ['active', 'suspended', 'revoked'].includes(row.status);
 
 // The read-time check (COORD §3.4 steps 1 and 2) for a read in scope: one batch reads the schema versions, the
-// identity and, in a kind scope, its restriction there. Returns a frozen {rid, handle, tv, status} or an error
-// Response. The result is not a credential and authorizes no change; a change repeats the check in its guard
-// (actorCheck). Precedence: store failure, schema mismatch, unknown identity or a version above the stored one
-// (unauthorized), a version below it (credential_outdated, saying nothing of the current state), revoked,
-// suspended, restricted in the kind.
+// identity and, in a kind scope, whether it has a live restriction there (restrictedIn: one row, 0 or 1). Returns a
+// frozen {rid, handle, tv, status} or an error Response. The result is not a credential and authorizes no change; a
+// change repeats the check in its guard (actorCheck). Precedence: store failure, schema mismatch, unknown identity or
+// a version above the stored one (unauthorized), a version below it (credential_outdated, saying nothing of the
+// current state), revoked, suspended, restricted in the kind.
 export async function identity(cred, scope, binding) {
   const { rid, tv } = branded(cred);
   const kind = scopeKind(scope);
@@ -138,9 +139,7 @@ export async function identity(cred, scope, binding) {
     stmt('SELECT version FROM coord_schema ORDER BY version'),
     stmt('SELECT rid, handle, tv, status FROM coord_identities WHERE rid = @rid', { rid }),
   ];
-  if (kind) {
-    reads.push(stmt('SELECT 1 AS restricted FROM coord_restrictions WHERE rid = @rid AND kind = @kind', { rid, kind }));
-  }
+  if (kind) reads.push(stmt(`SELECT ${restrictedIn('@rid', '@kind')} AS restricted`, { rid, kind }));
   let results;
   try {
     results = await store(binding).batch(reads);
@@ -148,13 +147,14 @@ export async function identity(cred, scope, binding) {
     if (e instanceof StoreError || e instanceof CommittedViolation) return fail('coord_unavailable', 503);
     throw e;
   }
-  const [versions, rows, restricted = []] = results.map((r) => r.rows);
+  const [versions, rows, restricted = [{ restricted: 0 }]] = results.map((r) => r.rows);
   if (!schemaConsistent(versions.map((r) => r?.version), SCHEMA_VERSION)) return fail('coord_schema_mismatch', 503);
-  if (rows.length > 1 || (rows.length && !wellFormed(rows[0], rid)) || restricted.length > 1) {
+  if (rows.length > 1 || (rows.length && !wellFormed(rows[0], rid)) || restricted.length !== 1
+    || ![0, 1].includes(restricted[0]?.restricted)) {
     return fail('coord_unavailable', 503);
   }
   const row = rows[0];
-  const refusal = actorRefusal(row, tv, restricted.length > 0);
+  const refusal = actorRefusal(row, tv, restricted[0].restricted === 1);
   if (refusal) return fail(...refusal);
   return Object.freeze({ rid, handle: row.handle, tv, status: row.status });
 }
@@ -164,7 +164,7 @@ export const isActorCheck = (x) => CHECKS.has(x);
 
 const ACTIVE = 'EXISTS (SELECT 1 FROM coord_identities '
   + "WHERE rid = @actor_rid AND tv = @actor_tv AND status = 'active')";
-const UNRESTRICTED = 'NOT EXISTS (SELECT 1 FROM coord_restrictions WHERE rid = @actor_rid AND kind = @actor_kind)';
+const UNRESTRICTED = `NOT ${restrictedIn('@actor_rid', '@actor_kind')}`;
 
 // The identity part of a protected change's guard (COORD §3.4 steps 1 and 2), checked inside its transaction: the
 // credential's version is the stored one, the identity is active and, in a kind scope, not restricted in that kind.

@@ -25,6 +25,7 @@ import { CURRENT, answered, protectedChange } from './coord-op.js';
 import { codeDigest, parseCode, parseNonce } from './coord-codes.js';
 import { isId, newId } from './coord-ids.js';
 import { grantEffective, holdsRole, stewardRemains } from './coord-authority.js';
+import { notVoided } from './coord-voids.js';
 import { actorCheck } from './research-auth.js';
 
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
@@ -40,11 +41,12 @@ const done = (result, fields) => answered(result,
 // The role code of this kind, joined by its digest (unique).
 const CODE = "LEFT JOIN coord_codes AS c ON c.digest = @digest AND c.type = 'role' AND c.kind = @scope_kind";
 
-// The code redeems for the caller: bound to it, outstanding, before its expiry, and issued through a steward grant still
-// effective (§4.5, D4). A grant that ended never becomes effective again, so codes issued through it stay dead after
-// their issuer is appointed again with a new grant. Every failure is one refusal, code_invalid.
+// The code redeems for the caller: bound to it, outstanding, before its expiry, never voided, and issued through a
+// steward grant still effective (§4.5, D4). A grant that ended never becomes effective again, so codes issued through
+// it stay dead after their issuer is appointed again with a new grant; a void is permanent too, so a lift or a
+// reinstatement never revives a code (coord-voids.js). Every failure is one refusal, code_invalid.
 const CODE_LIVE = "c.id IS NOT NULL AND c.rid = @actor_rid AND c.state = 'outstanding' AND c.expires_at > clock.now "
-  + `AND ${grantEffective('c.issuer_grant', 'steward')}`;
+  + `AND ${notVoided('c.id')} AND ${grantEffective('c.issuer_grant', 'steward')}`;
 
 // The grant, then the code's closing. Each copies this attempt's event and changes exactly one row.
 const REDEEM = Object.freeze([
@@ -70,7 +72,7 @@ const REDEEMED = Object.freeze([
 // Redeems a role code: the bound identity, with its own current credential, receives the code's role in the kind.
 // cred: from credential(). input: {kind, code, nonce}. Refusals after the runner's (an outdated, suspended, revoked or
 // restricted caller is refused there, and the code stays outstanding), in order: code_invalid (malformed, of another
-// type, unknown, of another kind, bound to another identity, closed, expired, or its issuing grant no longer
+// type, unknown, of another kind, bound to another identity, closed, expired, void, or its issuing grant no longer
 // effective); role_held (the caller already holds the role in the kind; the code stays outstanding); id_collision.
 // Returns {internal, external} (coord-op.js answered()); external on success: {ok, replay, kind, role, grant_id}, the
 // grant this redemption created.

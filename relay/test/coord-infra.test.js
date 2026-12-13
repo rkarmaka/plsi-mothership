@@ -2,18 +2,20 @@
 // registries. E: audit events. N: kind initialization. C: codes. G: grants. V: the effective-authority view. R: the
 // protected-change runner (coord-op.js), with a non-idempotent effect so a repeated change cannot hide. U: ids, codes,
 // nonces, fingerprints, secrets and authority conditions. L: the store's limits. Z: sources.
-// Kinds kind_a and kind_b and the test_* actions are synthetic, registered by these tests only: migration 0003
-// registers no kind. Fixtures write rows with raw SQL, so the database rules alone are what is tested in K to V.
+// Kinds kind_a and kind_b and the test_* actions are synthetic, registered by these tests only: migrations 0003 and
+// 0004 register no kind. Fixtures write rows with raw SQL, so the database rules alone are what is tested in K to V;
+// identity status, versions and restrictions go through their events (coord-states.js, migration 0004).
 // Evidence: node:sqlite and Node's WebCrypto, one call at a time. Nothing here ran on D1 or workerd, and no test
 // shows behaviour under concurrent batches.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { MIGRATIONS, fakeD1 } from './d1.js';
+import { MIGRATIONS, fakeD1, migrations } from './d1.js';
+import * as states from './coord-states.js';
 import { StoreError, stmt, store } from '../public/_worker.js/coord-store.js';
 import { COORD } from '../public/_worker.js/config.js';
-import { BOOTSTRAP, CURRENT, ENROLLMENT, protectedChange } from '../public/_worker.js/coord-op.js';
+import { BOOTSTRAP, CURRENT, ENROLLMENT, OPERATOR, protectedChange } from '../public/_worker.js/coord-op.js';
 import { codeDigest, newCode, parseCode, parseNonce, recoveryCommitment, requestFingerprint, requestKey }
   from '../public/_worker.js/coord-codes.js';
 import { ID_BYTES, isId, newId } from '../public/_worker.js/coord-ids.js';
@@ -117,15 +119,16 @@ function refusedSql(d1, sql, ...values) {
 
 // K: registries
 
-test('K1 0003 registers no kind and exactly the 008C actions; a fresh store has no kind, code, grant or event', () => {
+test('K1 0003 and 0004 register no kind and exactly the 008C and 008D actions; a fresh store has no kind, code, grant or event', () => {
   const d1 = fakeD1();
   assert.equal(count(d1, 'coord_kinds'), 0);
   for (const t of ['coord_kind_init', 'coord_codes', 'coord_roles', 'coord_events']) assert.equal(count(d1, t), 0, t);
   assert.deepEqual(d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action),
-    ['bootstrap_cancel', 'bootstrap_issue', 'bootstrap_redeem', 'code_cancel', 'code_issue', 'enroll', 'role_grant',
-      'role_renounce', 'role_revoke']);
-  const text = readFileSync(new URL('0003_enrollment_roles.sql', MIGRATIONS), 'utf8');
-  assert.doesNotMatch(text, /INSERT INTO coord_kinds/);
+    ['bootstrap_cancel', 'bootstrap_issue', 'bootstrap_redeem', 'code_cancel', 'code_issue', 'enroll', 'reinstate',
+      'restrict', 'revoke_self', 'role_grant', 'role_renounce', 'role_revoke', 'rotate', 'suspend', 'unrestrict']);
+  for (const f of ['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']) {
+    assert.doesNotMatch(readFileSync(new URL(f, MIGRATIONS), 'utf8'), /INSERT INTO coord_kinds/, f);
+  }
 });
 
 test('K2 a kind or action is registered once, in every insertion form, and never changed or removed; formats hold', () => {
@@ -156,7 +159,8 @@ test('E1 events are append-only: no update of any column, no delete', () => {
   const d1 = world();
   const e = event(d1, 'test_bump', { kind: 'kind_a' });
   for (const [column, value] of [['id', fresh('e')], ['key', sha('k2')], ['fingerprint', sha('f2')], ['attempt', randomUUID()],
-    ['at', T0 + 1], ['actor', A], ['action', 'enroll'], ['subject', A], ['kind', 'kind_b'], ['commitment', sha('c')]]) {
+    ['at', T0 + 1], ['actor', A], ['action', 'enroll'], ['subject', A], ['kind', 'kind_b'], ['commitment', sha('c')],
+    ['restriction_id', fresh('x')], ['suspension_id', fresh('s')], ['gen', 1], ['tv', 2], ['voided', 0]]) {
     refusedSql(d1, `UPDATE coord_events SET ${column} = ?1 WHERE id = ?2`, value, e.id);
     refusedSql(d1, `UPDATE OR REPLACE coord_events SET ${column} = ?1 WHERE id = ?2`, value, e.id);
   }
@@ -185,9 +189,12 @@ test('E3 event columns keep their formats: ids, hex digests, the attempt, the ac
     refusedSql(d1, `INSERT INTO coord_events (${cols({ ...ok, ...bad }).join(', ')}) VALUES (${placeholders({ ...ok, ...bad })})`,
       ...Object.values({ ...ok, ...bad }));
   }
-  for (const actor of [A, 'bootstrap', 'operator']) {
+  for (const actor of [A, 'bootstrap']) {
     insert(d1, 'coord_events', { ...ok, id: fresh('e'), key: sha(actor), attempt: randomUUID(), actor });
   }
+  // 0004: the actor 'operator' only suspends and reinstates (IR2), so it is refused on any other action.
+  refusedSql(d1, `INSERT INTO coord_events (${cols(ok).join(', ')}) VALUES (${placeholders(ok)})`,
+    ...Object.values({ ...ok, id: fresh('e'), key: sha('operator'), attempt: randomUUID(), actor: 'operator' }));
 });
 
 // N: kind initialization
@@ -490,9 +497,9 @@ test('V1 effective roles: live grants of active, unrestricted identities in init
   const stewardF = appoint(d1, a, F, 'steward');
   const b = initialize(d1, 'kind_b', D);
   endGrant(d1, stewardC.grant, A, 'role_revoke');
-  d1.raw.prepare("INSERT INTO coord_restrictions (rid, kind, reason, since) VALUES (?1, 'kind_a', 'test_reason', 0)").run(D);
-  d1.raw.prepare("UPDATE coord_identities SET status = 'suspended' WHERE rid = ?1").run(E);
-  d1.raw.prepare("UPDATE coord_identities SET status = 'revoked' WHERE rid = ?1").run(F);
+  states.restrict(d1, D, 'kind_a');
+  states.suspend(d1, E);
+  states.revoke(d1, F);
   const view = () => d1.raw.prepare('SELECT grant_id, rid, role, kind FROM coord_effective_roles ORDER BY kind, rid')
     .all().map((r) => ({ ...r }));
   const expected = [{ grant_id: a.grant, rid: A, role: 'steward', kind: 'kind_a' },
@@ -501,8 +508,8 @@ test('V1 effective roles: live grants of active, unrestricted identities in init
   assert.deepEqual(view(), expected);
   assert.equal(count(d1, 'coord_roles'), 7); // the stored rows alone would say otherwise
   // A restriction is per kind: D stays effective in kind_b. Lifting it restores kind_a; a suspension lifted likewise.
-  d1.raw.prepare("DELETE FROM coord_restrictions WHERE rid = ?1 AND kind = 'kind_a'").run(D);
-  d1.raw.prepare("UPDATE coord_identities SET status = 'active' WHERE rid = ?1").run(E);
+  states.lift(d1, D, 'kind_a');
+  states.reinstate(d1, E);
   assert.deepEqual(view().map((r) => r.grant_id).sort(), [a.grant, reviewerB.grant, stewardD.grant, stewardE.grant, b.grant].sort());
 });
 
@@ -521,7 +528,7 @@ test('V2 authority conditions read the view: holder, grant, the last steward of 
   assert.equal(holds(authority.everyKindKeepsSteward('@r'), { r: C }), 1);
   assert.equal(holds(authority.kindInitialized('@k'), { k: 'kind_b' }), 1);
   assert.equal(holds(authority.kindRegistered('@k'), { k: 'kind_z' }), 0);
-  d1.raw.prepare("INSERT INTO coord_restrictions (rid, kind, reason, since) VALUES (?1, 'kind_a', 'test_reason', 0)").run(C);
+  states.restrict(d1, C, 'kind_a');
   assert.equal(holds(authority.stewardRemains('@k', '@r'), { k: 'kind_a', r: A }), 0); // a restricted steward does not count
   assert.equal(holds(authority.grantEffective('@g', 'steward'), { g: c.grant }), 0);
   endGrant(d1, a.grant, A, 'role_renounce');
@@ -552,6 +559,10 @@ const enrol = (n, extra = {}) => bump(ENROLLMENT, n, { action: 'enroll', ...extr
 const losing = (d1) => ({ prepare: (s) => d1.prepare(s), batch: async (list) => { await d1.batch(list); throw new Error('lost'); } });
 const unsent = (d1) => ({ prepare: (s) => d1.prepare(s), batch: async () => { throw new Error('unreachable'); } });
 const events = (d1) => count(d1, 'coord_events');
+// The events of the synthetic change alone: a fixture writes its own lifecycle events (coord-states.js).
+const bumpEvents = (d1) => get(d1, "SELECT count(*) AS n FROM coord_events WHERE action = 'test_bump'").n;
+// The lifecycle fields every event reports (migration 0004): none for the 008C actions and test_bump.
+const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null });
 
 test('R1 applied: one event with the request key and fingerprint, each effect exactly once, values from the event', async () => {
   const d1 = world();
@@ -561,7 +572,7 @@ test('R1 applied: one event with the request key and fingerprint, each effect ex
   assert.equal(out.outcome, 'applied');
   assert.ok(isId('e', out.event.id));
   assert.deepEqual({ ...out.event, id: null }, { id: null, at: T0, actor: A, subject: null, kind: 'kind_a', role: null, code_id: null,
-    grant_id: null });
+    grant_id: null, ...NO_LIFECYCLE });
   assert.equal(bumps(d1), 1);
   const row = get(d1, 'SELECT * FROM coord_events');
   assert.equal(row.key, await requestKey(n));
@@ -604,24 +615,23 @@ test('R3 a reused nonce with anything else changed is request_reused and changes
 
 test('R4 every refusal changes nothing and writes no event; precedence: schema, kind, actor, request, then the operation', async () => {
   const cases = [
-    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (4)')],
+    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (5)')],
+    ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 4')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 3')],
     ['kind_unsupported', null, { scope: 'kind', kind: 'kind_z' }],
-    ['unauthorized', (d1) => d1.raw.exec(`UPDATE coord_identities SET tv = 2 WHERE rid = '${A}'`), KIND_A, 3],
-    ['credential_outdated', (d1) => d1.raw.exec(`UPDATE coord_identities SET tv = 2 WHERE rid = '${A}'`)],
-    ['identity_revoked', (d1) => d1.raw.exec(`UPDATE coord_identities SET status = 'revoked' WHERE rid = '${A}'`)],
-    ['identity_suspended', (d1) => d1.raw.exec(`UPDATE coord_identities SET status = 'suspended' WHERE rid = '${A}'`)],
-    ['identity_restricted', (d1) => d1.raw.exec(`INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0)`)],
+    ['unauthorized', (d1) => states.rotate(d1, A), KIND_A, 3],
+    ['credential_outdated', (d1) => states.rotate(d1, A)],
+    ['identity_revoked', (d1) => states.revoke(d1, A)],
+    ['identity_suspended', (d1) => states.suspend(d1, A)],
+    ['identity_restricted', (d1) => { states.initKind(d1, 'kind_a'); states.restrict(d1, A, 'kind_a'); }],
     ['test_refused', null, KIND_A, 1, [{ error: 'test_refused', sql: '@limit > 5' }]],
     ['test_first', null, KIND_A, 1, [{ error: 'test_first', sql: '0' }, { error: 'test_second', sql: '0' }]],
     ['coord_schema_mismatch', (d1) => { // the schema outranks every other failure
-      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (4)');
-      d1.raw.exec(`UPDATE coord_identities SET status = 'revoked' WHERE rid = '${A}'`);
+      states.revoke(d1, A);
+      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (5)');
     }, { scope: 'kind', kind: 'kind_z' }],
-    ['kind_unsupported', (d1) => d1.raw.exec(`UPDATE coord_identities SET status = 'revoked' WHERE rid = '${A}'`),
-      { scope: 'kind', kind: 'kind_z' }],
-    ['identity_suspended', null, KIND_A, 1, [{ error: 'test_refused', sql: '0' }],
-      (d1) => d1.raw.exec(`UPDATE coord_identities SET status = 'suspended' WHERE rid = '${A}'`)],
+    ['kind_unsupported', (d1) => states.revoke(d1, A), { scope: 'kind', kind: 'kind_z' }],
+    ['identity_suspended', null, KIND_A, 1, [{ error: 'test_refused', sql: '0' }], (d1) => states.suspend(d1, A)],
   ];
   for (const [error, before, scope = KIND_A, tv = 1, checks = [], late] of cases) {
     const d1 = world();
@@ -633,7 +643,7 @@ test('R4 every refusal changes nothing and writes no event; precedence: schema, 
     const out = await protectedChange(binding, bump(by, nonce(), { checks, values: checks.length ? { limit: 1 } : {} }));
     assert.deepEqual(out, { ok: false, outcome: 'refused', error }, error);
     if (snapshot) assert.equal(d1.dump(), snapshot, error);
-    assert.equal(events(d1), 0);
+    assert.equal(bumpEvents(d1), 0);
     assert.equal(bumps(d1), 0);
   }
 });
@@ -647,17 +657,15 @@ test('R5 a replay needs current authentication and authority: a historical event
     change(d1);
     const out = await protectedChange(d1, bump(actorCheck(await cred(A, d1.control.tv ?? 1), KIND_A), n, { checks, values }));
     assert.equal(bumps(d1), 1);
-    assert.equal(events(d1), 1);
+    assert.equal(bumpEvents(d1), 1);
     return out;
   };
   const refusal = (error) => ({ ok: false, outcome: 'refused', error });
-  const sql = (text) => (d1) => d1.raw.exec(text);
-  assert.deepEqual(await replayAfter(sql(`UPDATE coord_identities SET status = 'suspended' WHERE rid = '${A}'`)),
-    refusal('identity_suspended'));
-  assert.deepEqual(await replayAfter(sql(`INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0)`)),
+  assert.deepEqual(await replayAfter((d1) => states.suspend(d1, A)), refusal('identity_suspended'));
+  assert.deepEqual(await replayAfter((d1) => { states.initKind(d1, 'kind_a'); states.restrict(d1, A, 'kind_a'); }),
     refusal('identity_restricted'));
-  assert.deepEqual(await replayAfter(sql(`UPDATE coord_identities SET tv = 2 WHERE rid = '${A}'`)), refusal('credential_outdated'));
-  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (4)')), refusal('coord_schema_mismatch'));
+  assert.deepEqual(await replayAfter((d1) => states.rotate(d1, A)), refusal('credential_outdated'));
+  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (5)')), refusal('coord_schema_mismatch'));
   // An authority check marked for replays is required again; a state check is not (the change consumed its state).
   const authorityGone = [{ error: 'test_not_allowed', sql: "EXISTS (SELECT 1 FROM bumps WHERE id = 3 AND n = 0)", replay: true }];
   assert.deepEqual(await replayAfter((d1) => d1.raw.exec('UPDATE bumps SET n = 5 WHERE id = 3'), authorityGone), refusal('test_not_allowed'));
@@ -665,7 +673,7 @@ test('R5 a replay needs current authentication and authority: a historical event
   assert.equal((await replayAfter((d1) => d1.raw.exec('UPDATE bumps SET n = 5 WHERE id = 3'), stateGone)).outcome, 'replayed');
   // After a rotation, the replay authenticates with the current credential and is answered.
   assert.equal((await replayAfter((d1) => {
-    d1.raw.exec(`UPDATE coord_identities SET tv = 2 WHERE rid = '${A}'`);
+    states.rotate(d1, A);
     d1.control.tv = 2;
   })).outcome, 'replayed');
 });
@@ -863,20 +871,28 @@ test('R12 post-conditions and 008D-shaped changes fit: a whole-identity last-ste
 test('R13 each principal runs only its own actions, so no change without a credential acts as the identity it names', async () => {
   const d1 = world();
   // Every registered action against every principal: the bootstrap secret runs bootstrap_issue and bootstrap_cancel
-  // only, an enrollment runs enroll only, and a credential runs anything but those three. A refusal sends nothing.
+  // only, an enrollment runs enroll only, the operator's secret suspend and reinstate only (0004), and a credential
+  // anything but those five. A refusal sends nothing. A lifecycle action (0004) that the runner lets a principal send
+  // is still refused by the database's shape rule when its event lacks that action's fields, as this synthetic change
+  // does: the batch aborts, so it reads as unknown, and nothing is written.
   const actions = d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action);
-  assert.equal(actions.length, 10); // the nine of 0003 and test_bump
-  const own = { bootstrap: ['bootstrap_cancel', 'bootstrap_issue'], enrollment: ['enroll'] };
-  const reserved = [...own.bootstrap, ...own.enrollment];
+  assert.equal(actions.length, 16); // the nine of 0003, the six of 0004 and test_bump
+  const lifecycle = ['reinstate', 'restrict', 'revoke_self', 'rotate', 'suspend', 'unrestrict'];
+  const own = { bootstrap: ['bootstrap_cancel', 'bootstrap_issue'], enrollment: ['enroll'], operator: ['reinstate', 'suspend'] };
+  const reserved = [...own.bootstrap, ...own.enrollment, ...own.operator];
   for (const action of actions) {
     for (const [principal, spec, allowed] of [
       ['bootstrap', bump(BOOTSTRAP, nonce(), { action, scope: KIND_A }), own.bootstrap.includes(action)],
       ['enrollment', bump(ENROLLMENT, nonce(), { action, scope: KIND_A, event: { subject: '@new_rid' }, values: { new_rid: newId('r') } }),
         own.enrollment.includes(action)],
+      ['operator', bump(OPERATOR, nonce(), { action, scope: { scope: 'identity' } }), own.operator.includes(action)],
       ['credential', bump(actorCheck(await cred(), KIND_A), nonce(), { action }), !reserved.includes(action)]]) {
       d1.control.calls = 0;
       if (allowed) {
-        assert.equal((await protectedChange(d1, spec)).outcome, 'applied', `${principal} ${action}`);
+        const before = lifecycle.includes(action) ? d1.dump() : null;
+        const out = await protectedChange(d1, spec);
+        assert.equal(out.outcome, lifecycle.includes(action) ? 'unknown' : 'applied', `${principal} ${action}`);
+        if (before) assert.equal(d1.dump(), before, `${principal} ${action}`);
       } else {
         await assert.rejects(protectedChange(d1, spec), TypeError, `${principal} ${action}`);
         assert.equal(d1.control.calls, 0, `${principal} ${action}`);
@@ -902,7 +918,9 @@ test('R13 each principal runs only its own actions, so no change without a crede
   for (const spec of [
     { ...redeem, by: ENROLLMENT, scope: KIND_B }, // B's bootstrap code, redeemed without B's credential (D2)
     { ...end('role_renounce'), by: ENROLLMENT, scope: KIND_A }, // A's grant, renounced as A without A's credential
-    { ...end('role_revoke'), by: BOOTSTRAP, scope: KIND_A }]) { // the bootstrap secret acting as a steward
+    { ...end('role_revoke'), by: BOOTSTRAP, scope: KIND_A }, // the bootstrap secret acting as a steward
+    { ...end('role_revoke'), by: OPERATOR, scope: { scope: 'identity' } }, // the operator's secret acting as a steward
+    { ...redeem, by: OPERATOR, scope: { scope: 'identity' } }]) { // or redeeming a bootstrap code
     w.control.calls = 0;
     await assert.rejects(protectedChange(w, spec), TypeError, spec.action);
     assert.equal(w.control.calls, 0);
@@ -926,13 +944,13 @@ const shaBytes = (b) => createHash('sha256').update(b).digest('hex');
 
 test('U1 ids: a prefix, _ and 32 lowercase hex digits from 16 random bytes; the same size as research ids', () => {
   assert.equal(ID_BYTES, RID_BYTES);
-  for (const p of ['r', 'e', 'g', 'c']) {
+  for (const p of ['r', 'e', 'g', 'c', 'x', 's']) { // x_ restriction and s_ suspension: 0004
     const ids = new Set(Array.from({ length: 500 }, () => newId(p)));
     assert.equal(ids.size, 500);
     for (const id of ids) assert.match(id, new RegExp(`^${p}_[0-9a-f]{32}$`));
     assert.ok(isId(p, [...ids][0]));
   }
-  for (const p of ['x', 'R', '', 'rr', undefined]) assert.throws(() => newId(p), TypeError);
+  for (const p of ['q', 'R', 'X', '', 'rr', undefined]) assert.throws(() => newId(p), TypeError);
   for (const bad of [`e_${'0'.repeat(31)}`, `e_${'0'.repeat(33)}`, `E_${'0'.repeat(32)}`, `e_${'A'.repeat(32)}`, ` e_${'0'.repeat(32)}`, null]) {
     assert.equal(isId('e', bad), false);
   }
@@ -979,13 +997,15 @@ test('U4 fingerprints: versioned and domain-separated; any change of action, pri
   assert.equal(fp, shaBytes(framed('coord/v1/request-fingerprint', ['test_bump', A, 'kind:kind_a', 'a', 'i1', 'b', 'sx'])));
   assert.equal(await requestFingerprint({ ...base, params: { a: 1, b: 'x' } }), fp); // key order does not matter
   const variants = [{ action: 'test_bumps' }, { principal: B }, { principal: 'bootstrap' }, { principal: 'enrollment' },
+    { principal: 'operator' },
     { scope: 'kind:kind_b' }, { scope: 'identity' }, { params: { b: 'x', a: 2 } }, { params: { b: 'x', a: '1' } },
     { params: { b: 'x' } }, { params: { b: 'x', a: 1, c: '' } }, { params: { b: 'xa', a: 1 } }];
   const all = await Promise.all(variants.map((v) => requestFingerprint({ ...base, ...v })));
   assert.equal(new Set([fp, ...all]).size, variants.length + 1);
   // Length prefixes keep field boundaries: moving a character between a name and its value changes the digest.
   assert.notEqual(await requestFingerprint({ ...base, params: { ab: 'c' } }), await requestFingerprint({ ...base, params: { a: 'bc' } }));
-  for (const bad of [{ action: '' }, { action: 'Test' }, { principal: 'r_x' }, { principal: 'operator' }, { scope: 'kind:' },
+  for (const bad of [{ action: '' }, { action: 'Test' }, { principal: 'r_x' }, { principal: 'Operator' }, { principal: 'admin' },
+    { scope: 'kind:' },
     { scope: 'kind:Kind' }, { scope: 'project:p' }, { params: null }, { params: [] }, { params: { B: 1 } }, { params: { a: 1.5 } },
     { params: { a: null } }, { params: { a: true } }, { params: { a: 'x'.repeat(1025) } }, { params: { a: '\uD800' } },
     { params: { a: `plsc1-r-${'0'.repeat(32)}` } }, { params: Object.create({ a: 1 }) }, { params: { [Symbol('s')]: 1 } }]) {
@@ -998,7 +1018,7 @@ test('U4 fingerprints: versioned and domain-separated; any change of action, pri
 test('U5 COORD secrets: the bootstrap and research secrets are each well formed and share no material with each other or WIRE', async () => {
   const other = sha('synthetic bootstrap secret, tests only');
   const bytes = Buffer.from(RS, 'hex');
-  assert.deepEqual([...COORD_SECRETS], ['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET']);
+  assert.deepEqual([...COORD_SECRETS], ['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET', 'COORD_OPERATOR_SECRET']); // IR11
   const both = { RESEARCH_TOKEN_SECRET: RS, COORD_BOOTSTRAP_SECRET: other };
   assert.deepEqual(Buffer.from(await coordKey(both, 'COORD_BOOTSTRAP_SECRET')).toString('hex'), other);
   assert.deepEqual(Buffer.from(await coordKey(both, 'RESEARCH_TOKEN_SECRET')).toString('hex'), RS);
@@ -1080,8 +1100,10 @@ test('Z1 the new modules: their imports, no logging or network, off every route,
   assert.deepEqual(imports('coord-codes.js'), ['sign.js']);
   assert.deepEqual(imports('coord-keys.js'), ['sign.js']);
   assert.deepEqual(imports('coord-authority.js'), []);
-  assert.deepEqual(imports('coord-op.js'), ['coord-codes.js', 'coord-ids.js', 'coord-store.js', 'coord.js', 'research-auth.js']);
-  const NEW = ['coord-ids.js', 'coord-codes.js', 'coord-keys.js', 'coord-authority.js', 'coord-op.js'];
+  assert.deepEqual(imports('coord-op.js'), ['coord-authority.js', 'coord-codes.js', 'coord-ids.js', 'coord-store.js', 'coord.js',
+    'research-auth.js']); // coord-authority.js: the restriction definition (0004)
+  assert.deepEqual(imports('coord-voids.js'), ['coord-op.js']); // 008D.1
+  const NEW = ['coord-ids.js', 'coord-codes.js', 'coord-keys.js', 'coord-authority.js', 'coord-op.js', 'coord-voids.js'];
   for (const f of NEW) assert.doesNotMatch(source(f), /console\.|\bfetch\(|RELAY_KV|headers\.get|bearer|Date\.now/, f);
   const reached = new Set();
   for (const todo = ['index.js']; todo.length;) {
@@ -1093,17 +1115,22 @@ test('Z1 the new modules: their imports, no logging or network, off every route,
   assert.ok(reached.has('relay.js'));
   for (const f of NEW) assert.ok(!reached.has(f), f);
   // The service clock is SQLite's unixepoch() with no argument, read inside the transaction; no other time function.
-  const sql = [...NEW.map(source), readFileSync(new URL('0003_enrollment_roles.sql', MIGRATIONS), 'utf8')].join('\n');
+  const sql = [...NEW.map(source), ...['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']
+    .map((f) => readFileSync(new URL(f, MIGRATIONS), 'utf8'))].join('\n');
   assert.doesNotMatch(sql, /unixepoch\(\s*[^)\s]|\b(datetime|julianday|strftime|date|time)\(|CURRENT_(TIME|DATE|TIMESTAMP)/i);
   assert.match(source('coord-op.js'), /unixepoch\(\)/);
   // No module writes a registry: kinds and actions come from migrations only.
   for (const f of readdirSync(dir)) assert.doesNotMatch(source(f), /\b(INSERT|REPLACE)\b[^;]*\bcoord_(kinds|actions)\b/i, f);
 });
 
-test('Z2 the schema objects of 0003, exactly; no stored value holds a code, nonce, commitment nonce or credential', async () => {
+test('Z2 the schema objects of 0003, exactly, kept by 0004 but for the view it recreates; no stored value holds a code, nonce, commitment nonce or credential', async () => {
   const d1 = world();
-  const objects = (type) => d1.raw.prepare("SELECT name FROM sqlite_master WHERE type = ?1 AND name LIKE 'coord_%' ORDER BY name")
-    .all(type).map((r) => r.name);
+  // 0003's objects, on a store migrated to 0003 only. 0004's own are listed exactly in IR1.
+  const v3 = fakeD1({ migrate: false });
+  for (const f of migrations().slice(0, 3)) v3.raw.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
+  const named = (db, type) => db.raw.prepare("SELECT name, sql FROM sqlite_master WHERE type = ?1 AND name LIKE 'coord_%' "
+    + 'ORDER BY name').all(type).map((r) => ({ ...r }));
+  const objects = (type) => named(v3, type).map((r) => r.name);
   assert.deepEqual(objects('view'), ['coord_assert', 'coord_effective_roles']);
   assert.deepEqual(objects('index'), ['coord_roles_live']);
   const mine = objects('trigger').filter((t) => !t.startsWith('coord_identities_'));
@@ -1115,6 +1142,18 @@ test('Z2 the schema objects of 0003, exactly; no stored value holds a code, nonc
     'coord_roles_end_matches', 'coord_roles_end_once', 'coord_roles_fixed', 'coord_roles_insert_fresh',
     'coord_roles_insert_matches', 'coord_roles_no_delete', 'coord_roles_no_executor']);
   assert.equal(objects('trigger').length - mine.length, 5); // 0002's, unchanged
+  // 0004 keeps every trigger, index and view of 0002 and 0003 with its exact definition, except coord_effective_roles,
+  // which it recreates with the same columns over the new restrictions (IR8). 0002's coord_restrictions is gone; the
+  // tables it adds columns to keep their earlier columns first, in order.
+  const after = new Map(['view', 'index', 'trigger', 'table'].flatMap((t) => named(d1, t).map((r) => [r.name, r.sql])));
+  for (const type of ['view', 'index', 'trigger']) {
+    for (const { name, sql } of named(v3, type)) if (name !== 'coord_effective_roles') assert.equal(after.get(name), sql, name);
+  }
+  const columns = (db, t) => db.raw.prepare(`SELECT name FROM pragma_table_info('${t}')`).all().map((c) => c.name);
+  for (const { name } of named(v3, 'table')) {
+    if (name === 'coord_restrictions') assert.ok(!after.has(name));
+    else assert.deepEqual(columns(d1, name).slice(0, columns(v3, name).length), columns(v3, name), name);
+  }
   // A run through every principal and outcome, then the whole dump: none of the secrets appear in it.
   const n1 = nonce();
   const recovery = nonce();

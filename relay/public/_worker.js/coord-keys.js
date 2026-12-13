@@ -1,14 +1,20 @@
-// The COORD secrets (contracts/COORD.md §3.3, §6): RESEARCH_TOKEN_SECRET signs research credentials and
-// COORD_BOOTSTRAP_SECRET is the operator's bootstrap secret. Each is 32 to 64 bytes as lowercase hex, from a CSPRNG
+// The COORD secrets (contracts/COORD.md §3.3, §6, §7, §9.1): RESEARCH_TOKEN_SECRET signs research credentials,
+// COORD_BOOTSTRAP_SECRET is the operator's bootstrap secret, and COORD_OPERATOR_SECRET authenticates the operator's
+// suspension and reinstatement (008D, O10), and nothing else. Each is 32 to 64 bytes as lowercase hex, from a CSPRNG
 // (`openssl rand -hex 32`). Only the format is checked: the worker cannot tell whether the bytes were drawn at random.
-// Neither may share key material with the other or with a WIRE secret, compared as HMAC uses a key (one over 64 bytes
-// is hashed, a shorter one zero-padded to 64) and in every reading of the other's text: as UTF-8, as hex and as
-// base64. Nothing here logs, stores or echoes a secret.
-import { b64url, enc, same } from './sign.js';
+// None may share key material with another or with a WIRE secret, compared as HMAC uses a key (one over 64 bytes is
+// hashed, a shorter one zero-padded to 64) and in every reading of the other's text: as UTF-8, as hex and as base64.
+// Nothing here logs, stores or echoes a secret.
+import { b64url, enc, same, sha256Hex } from './sign.js';
 
 const SECRET = /^(?:[0-9a-f]{2}){32,64}$/;
 const WIRE = ['TOKEN_HMAC_SECRET', 'ADMIN_KEY', 'INTAKE_KEY', 'MOTHERSHIP_SENDER_KEY', 'TURNSTILE_SECRET_KEY'];
-export const COORD_SECRETS = Object.freeze(['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET']);
+export const COORD_SECRETS = Object.freeze(['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET',
+  'COORD_OPERATOR_SECRET']);
+// The secrets a caller presents as itself, each authenticating one principal of coord-op.js: the bootstrap secret and
+// the operator's. A research credential is never presented this way: it is a token signed with RESEARCH_TOKEN_SECRET.
+const PRESENTED = Object.freeze(['COORD_BOOTSTRAP_SECRET', 'COORD_OPERATOR_SECRET']);
+const MAX_PRESENTED = 256; // longer than any well-formed secret (128 hex digits); longer text is refused unhashed
 
 const hexBytes = (text) => Uint8Array.from(text.match(/../g), (h) => parseInt(h, 16));
 const binBytes = (bin) => Uint8Array.from(bin, (c) => c.charCodeAt(0));
@@ -43,4 +49,28 @@ export async function coordKey(env, name) {
     for (const bytes of readings(value)) if (same(mine, await hmacBlock(bytes))) return null;
   }
   return key;
+}
+
+// Why the presented text does not authenticate as the COORD secret `name`, or null when it does: the one check of a
+// presented secret, for the bootstrap secret (coord-bootstrap.js) and the operator's secret alike.
+// 'coord_not_configured': the secret is missing, malformed or shares key material with another (coordKey), so every
+// presented value fails closed. 'coord_unavailable': the crypto implementation failed. 'unauthorized': anything else
+// that is not exactly the configured text. The SHA-256 digests of the two texts are compared in constant time, so the
+// comparison reveals neither the secret's bytes nor its length. The answer never names the secret or the value.
+// Throws for any other name.
+export async function presentedRefusal(env, name, presented) {
+  if (!PRESENTED.includes(name)) throw new TypeError('not a presented COORD secret');
+  let key;
+  try { key = await coordKey(env, name); } catch { return 'coord_unavailable'; }
+  if (!key) return 'coord_not_configured';
+  if (typeof presented !== 'string' || presented.length > MAX_PRESENTED || !presented.isWellFormed()) {
+    return 'unauthorized';
+  }
+  let digests;
+  try {
+    digests = await Promise.all([presented, env[name]].map((t) => sha256Hex(enc.encode(t))));
+  } catch {
+    return 'coord_unavailable';
+  }
+  return same(digests[0], digests[1]) ? null : 'unauthorized';
 }

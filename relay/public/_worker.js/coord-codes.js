@@ -88,13 +88,14 @@ function fieldValue(v) {
 }
 
 // The request fingerprint (D8), versioned by its domain: the action, the authenticated principal (a research id,
-// 'bootstrap' or 'enrollment'), the scope ('identity' or 'kind:<kind>') and the request's parameters, a plain object
-// of names to strings or safe integers in which secrets appear only as their digests. A change to any of them gives
+// 'bootstrap', 'enrollment' or 'operator'), the scope ('identity' or 'kind:<kind>') and the request's parameters, a
+// plain object of names to strings or safe integers in which secrets appear only as their digests. The parameters
+// include any record a request targets and any prior state it expects (COORD §10.1). A change to any of them gives
 // another fingerprint, so a reused request nonce with other parameters is told apart from a replay.
 export function requestFingerprint({ action, principal, scope, params }) {
   if (typeof action !== 'string' || !ACTION.test(action)) throw new TypeError('bad action');
   const isRid = typeof principal === 'string' && RID.test(principal);
-  if (!(principal === 'bootstrap' || principal === 'enrollment' || isRid)) throw new TypeError('bad principal');
+  if (!(['bootstrap', 'enrollment', 'operator'].includes(principal) || isRid)) throw new TypeError('bad principal');
   const isKind = typeof scope === 'string' && scope.startsWith('kind:') && KIND.test(scope.slice(5));
   if (!(scope === 'identity' || isKind)) throw new TypeError('bad scope');
   const plain = params !== null && typeof params === 'object'

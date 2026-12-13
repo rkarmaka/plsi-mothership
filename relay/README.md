@@ -26,10 +26,11 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
 | `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard and the minter for enrollment; no route uses it yet |
-| `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET` and `COORD_BOOTSTRAP_SECRET`, their format and that they share no key material |
-| `coord-ids.js` | random `r_`, `e_`, `g_` and `c_` ids |
+| `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET`, their format and that they share no key material; the one constant-time check of a presented secret |
+| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_` and `s_` ids |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
-| `coord-authority.js` | SQL conditions over `coord_effective_roles`: role held, grant effective, last steward (COORD §4.4, §5) |
+| `coord-authority.js` | SQL conditions for guards and post-conditions: role held, grant effective, last steward over `coord_effective_roles` (COORD §4.4, §5); a live restriction; the expected prior state of a lifecycle change (008D.1) |
+| `coord-voids.js` | the codes a restriction, suspension or permanent revocation voids, read from migration 0004's one definition: the guard's count, the effect, the post-condition and the redemption check (008D.1); no route uses it yet |
 | `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1); `answered()`: an operation's internal result and its external answer; no route uses it yet |
 | `coord-bootstrap.js` | the bootstrap secret check and mode B redemption (COORD §6); no route uses it yet |
 | `coord-issue.js` | issuing and cancelling enrollment, bootstrap and role codes, by the operator or a kind steward (COORD §4.3, §8); no route uses it yet |
@@ -72,6 +73,12 @@ refuses it when it shares key material with `RESEARCH_TOKEN_SECRET` or a WIRE se
 operator operation answers `coord_not_configured`. It grants no scientific authority: it issues and cancels operator
 codes only.
 
+`COORD_OPERATOR_SECRET` (the operator's suspension secret, COORD §9.1, 008D.1) is set in no environment, and nothing
+presents it yet: the suspension operation is 008D.2. Same format and same rule: it shares no key material with any other
+COORD or WIRE secret, either way round, or each one involved answers `coord_not_configured`. It authenticates suspension
+and reinstatement only (`OPERATOR`, below), never a role, code, credential operation or read. It is set only for an
+authorized intervention and removed afterwards, under the runbook (O10).
+
 ## Coordination store
 
 `relay/migrations/NNNN_name.sql` (outside `public/`, so never served) only move forward, and a committed file is never
@@ -112,10 +119,11 @@ value and batch limits now exist locally (below), and so does enrollment recover
 ## Research identity
 
 Migration 0002 (schema version 2) adds `coord_identities` (`rid`, `handle`, `tv`, `status`, `created_at`) and
-`coord_restrictions` (`rid`, `kind`, `reason`, `since`; a restriction is in force while its row exists). A research id
-is `r_` and 32 lowercase hex digits (COORD §3.1), a handle `[a-z0-9_-]{3,32}`, `tv` the current credential version (1
-to 15 digits), `status` one of `active`, `suspended` and `revoked`. No credential is stored, and no column holds an
-install id, pid, pseudonym or email address. Only enrollment (`coord-enroll.js`, 008C.2) creates an identity and
+`coord_restrictions` (`rid`, `kind`, `reason`, `since`; a restriction is in force while its row exists). Migration 0004
+replaces `coord_restrictions` with `coord_kind_restrictions` and adds the lifecycle generation `gen` (008D.1, below). A
+research id is `r_` and 32 lowercase hex digits (COORD §3.1), a handle `[a-z0-9_-]{3,32}`, `tv` the current credential
+version (1 to 15 digits), `status` one of `active`, `suspended` and `revoked`. No credential is stored, and no column
+holds an install id, pid, pseudonym or email address. Only enrollment (`coord-enroll.js`, 008C.2) creates an identity and
 mints its credential, and no route reaches it. There is no enrollment, bootstrap, rotation, revocation, suspension,
 restriction or `whoami` endpoint.
 
@@ -134,7 +142,7 @@ restriction or `whoami` endpoint.
   `tv` is the stored one, the identity is `active` and, in a kind scope, it is not restricted in that kind. Its values
   are named `actor_*`. `bind(own)` adds them to the operation's values and refuses any own value with that prefix.
 - The scope is always explicit: `{scope: 'identity'}` (kind restrictions do not apply) or `{scope: 'kind', kind}`,
-  with `kind` in the `coord_restrictions.kind` format. A missing, unknown or contradictory scope throws. So does any
+  with `kind` in the `coord_kinds.kind` format. A missing, unknown or contradictory scope throws. So does any
   credential not made by `credential()`: a copy, a read result or an object from a request.
 
 `actorCheck` is the identity part of COORD §3.4 (steps 1 and 2) and nothing more. Each protected operation must still
@@ -162,6 +170,9 @@ The triggers in 0002 keep application SQL from:
 - changing its `rid` or `handle`;
 - moving it out of `revoked`;
 - changing `tv` to anything but `tv + 1`. An update that keeps `tv` is allowed.
+
+Migration 0004 adds that a new identity starts active at version 1 and generation 0, and that every change of status,
+version or generation needs its own event (008D.1, below).
 
 With `recursive_triggers` off (SQLite's default), the REPLACE conflict resolution deletes a row without firing its
 DELETE trigger. `INSERT OR REPLACE` would therefore get round the other rules. The insert trigger closes that gap: it
@@ -305,13 +316,13 @@ Requirements carried forward:
   grant and closes the code, one row each and in that order; `code_cancel` and `role_revoke` check the actor's
   effective steward authority in the guard, because their triggers check only the event (and, for a revocation, that
   the actor is not the holder); revocation and renunciation keep last-steward protection.
-- **008D:** suspension, restriction and permanent revocation cancel the affected outstanding codes in the same
-  transaction (a variable-count effect with a post-condition, as test R12 shows), and a migration lets
-  `coord_codes_close_matches` accept those actions; the whole-identity last-steward guard (`everyKindKeepsSteward`);
-  restrictions only in initialized kinds; the rotation replay (COORD §9.4, OPEN). `coord_identities` and
-  `coord_restrictions` (0002) have no rule tying a change to its event: their effects are tied to it only by the
-  runner and by review. The operator's suspension mechanism (O10) needs its own principal and decision, never
-  `BOOTSTRAP`.
+- **008D:** suspension, restriction and permanent revocation invalidate the affected outstanding codes in the same
+  transaction (a variable-count effect with a post-condition, as test R12 shows); the whole-identity last-steward guard
+  (`everyKindKeepsSteward`); restrictions only in initialized kinds; the rotation replay (COORD §9.4). The route this
+  note first planned, a migration letting `coord_codes_close_matches` accept those actions, does not work: a closing
+  event names one code and `close_event` is unique, so one event cannot close several codes. 008D.1 records voids in
+  their own table instead, and ties identity status and version changes and restrictions to their events (below). The
+  operator's suspension mechanism (O10) is its own principal, `OPERATOR`, never `BOOTSTRAP`.
 - **Retention:** events are append-only. Deleting one would let its identical request apply again, so a retention
   design must keep request keys and fingerprints for as long as replays are answered.
 
@@ -515,8 +526,8 @@ grant id too), then `role_unsupported` (anything but `steward` and `reviewer`: n
   re-appointment is a new grant, with a new id, from a new code.
 - A code redeems only while its issuing grant is effective. A grant that ended never becomes effective again, so its
   codes stay dead after the issuer is appointed again. While the issuer is restricted or suspended its codes are
-  `code_invalid`; once that is lifted they redeem again, until 008D adds the atomic invalidation COORD §4.5 assigns to
-  those operations.
+  `code_invalid`. Since migration 0004 a restriction or suspension is recorded only once it has voided them, so they
+  stay `code_invalid` after the lift or reinstatement too (008D.1, below).
 - Nothing cancels codes automatically. A code issued through an ended grant stays outstanding and keeps its target's
   place (`code_outstanding`) until an effective steward of the kind cancels it, which needs its id. The read listing
   outstanding codes, required before any issuance endpoint, must therefore show such dead codes too.
@@ -588,7 +599,8 @@ Outstanding before any of this is on a route, in addition to the 008C.2 list:
 - an authorized roles read (COORD §10.1), before the revocation and renunciation endpoints: a caller needs the exact
   grant id to end a grant. Not built;
 - 008D: suspension, restriction and permanent revocation invalidate the affected issuer's outstanding codes atomically,
-  and keep the whole-identity last-steward guard;
+  and keep the whole-identity last-steward guard. The shared records, rules and guards are in place (008D.1, below); the
+  operations are 008D.2;
 - 008D, 008E and 008F: wherever an operation targets a versioned or replaceable record, it names that exact record by
   its immutable id, bound into the fingerprint, as revocation and renunciation do (COORD §10.1). Not implemented there;
 - HTTP paths, request fields, statuses and failure throttles.
@@ -612,6 +624,221 @@ Decided on exact grant targeting (2026-12-12), and recorded in COORD §17:
   their authorized replays, from the original event;
 - an authorized roles read is required before the revocation and renunciation endpoints are exposed;
 - the exact-record targeting principle carries forward to 008D, 008E and 008F.
+
+## Identity lifecycle: shared protection (008D.1)
+
+Migration 0004 (schema version 4) adds the records, integrity rules and runner support that restriction, suspension,
+permanent self-revocation and rotation will use (008D.2 and 008D.3). One migration serves all three stages (L12). It
+adds no operation and no route: nothing here restricts, suspends, revokes or rotates. The tests build those states
+through their events (`test/coord-states.js`).
+
+| Object | Holds |
+|---|---|
+| `coord_identities.gen` | the lifecycle generation: 0 at creation, one more at each suspension, reinstatement and permanent revocation |
+| `coord_events`: `restriction_id`, `suspension_id`, `gen`, `tv`, `voided` | the record an event creates or ends; the identity's generation and credential version after the event; the number of codes it voided |
+| `coord_kind_restrictions` | a restriction: `x_` id, identity, initialized kind, reason code, and its restricting and lifting events. Replaces 0002's `coord_restrictions` |
+| `coord_suspensions` | a suspension: `s_` id, identity, reason code, and its suspending and reinstating events |
+| `coord_code_voids` | one row per voided code: the code, the voiding event and that event's time |
+| `coord_voidable` (view) | the codes a restriction (by kind) or a change to the whole identity (kind NULL) voids: the one definition |
+| `coord_effective_roles` (view) | recreated with the same four columns, over the live rows of `coord_kind_restrictions` |
+
+**The migration's preconditions.** Before anything changes, one assertion requires:
+- that `coord_restrictions` is empty;
+- that every identity is active at version 1;
+- that no recovery commitment appears on two events.
+
+0003's code can produce none of these. On any of them the migration aborts, and nothing is deleted or converted. It
+then registers the six 008D actions and drops `coord_restrictions` only after creating its replacement. Version 4 is
+recorded last, so a migration that stops part way leaves no version 4. Every read and change then fails closed with
+`coord_schema_mismatch`, or fails before it commits. Running it again fails too, so the repair is manual. On
+node:sqlite (`exec`, no transaction) a failure part way leaves the earlier statements applied. Whether wrangler applies
+a D1 migration atomically is unverified (P1). 0001 to 0003 are unchanged, byte for byte (test IR1).
+
+**Transitions bound to their events (L5).**
+- A new identity starts active, at version 1 and generation 0.
+- A change of status, version or generation is one of four transitions. Each matches the one event that produced the
+  identity's new (generation, version):
+
+  | Transition | From, to | Generation, version | Its event and record |
+  |---|---|---|---|
+  | rotation | active, active | same, + 1 | the rotation to that version, made in this generation |
+  | suspension | active, suspended | + 1, same | that generation's suspension event, whose suspension record exists |
+  | reinstatement | suspended, active | + 1, same | that generation's reinstatement event, which ended a suspension |
+  | permanent revocation | active, revoked | + 1, same | that generation's revocation by the identity itself, once every code it voids is void |
+
+- A unique index gives each (identity, generation) one status event and each (identity, version) one rotation.
+  Generations and versions only rise, so an earlier event never authorizes a later change. The times are never
+  compared: transitions in the same second stay distinct.
+- A suspension record needs an active identity and that identity's next-generation event. It ends only by the
+  reinstatement of the next generation that names it, while it is the suspension that began the identity's current
+  generation.
+- A restriction record matches its event (id, identity, kind, time), only in an initialized kind, with at most one
+  live per identity and kind. It is lifted once, by the matching lift event.
+- The event-shape rule gives each new field to its own actions. The operator is the actor of exactly the suspensions
+  and reinstatements. A restriction or lift is made by a research id other than its subject. A revocation or rotation
+  is made by the subject itself.
+- Records, voids and events are never deleted. Each insert rule refuses a taken key before conflict resolution, the
+  new unique indexes on events included, so no REPLACE or UPSERT form gets round them.
+
+These are integrity rules for application SQL, as in 0002 and 0003, not a boundary against whoever can write the
+database. They cannot require an event to have all its effects. An event written without them (out of band) authorizes
+only its own transition, and only while the identity is still in the state it expects.
+
+**Expected prior state (L6, as revised).** A request that creates a lifecycle record names the state it was built
+against, as a fingerprint parameter. Its guard compares that state inside the transaction (`coord-authority.js`):
+- a suspension or a permanent self-revocation names the identity's generation (`identityGeneration`);
+- a restriction names the identity's restriction revision in the kind (`restrictionRevision`): the count of its
+  restrictions and lifts there, 0 before the first.
+
+Both counts only rise, and neither is a time.
+- A request left unresolved across a restriction and lift, or a suspension and reinstatement, never applies: its
+  expected state is gone.
+- A request built against the current state is judged by the operation's ordinary refusals (`already_restricted`,
+  and so on).
+- A committed request sent again is acknowledged from its event, naming its own record, and never touches a newer one.
+
+A rotation keeps the generation, so a credential holder cannot make the operator's pending suspension stale by
+rotating. The kind-scoped revision is separate from the generation, so a steward's restrictions never make a
+suspension stale, nor the reverse. Lifts and reinstatements name their exact record (`restriction_id`,
+`suspension_id`).
+
+Approved on the 008D.1 final review (COORD §10.1), for 008D.2 and 008D.3:
+- A restriction binds `rev`. A suspension binds `gen`. A self-revocation binds its credential's version and `gen`. A
+  rotation (008D.3) binds the same two. Each value goes into the fingerprint and is checked by the guard inside the
+  transaction. A mismatch is `state_changed`.
+- The expected-state check is an ordinary guard check, never a `replay` one. So a committed request is acknowledged
+  even though its own success moved the generation or revision on, and the acknowledgement still needs current
+  authentication and authorization (test IR9).
+- `rev` and `gen` are parsed as safe non-negative integers and refused otherwise, before anything is sent;
+  `requestFingerprint` takes safe integers only.
+- The schema bounds generations and versions at 999,999,999,999,999 (below 2^53). A transition past the bound is
+  refused before commit, outcome `unknown`, and nothing wraps (test IR5). That is reachable only after 10^15
+  transitions, so no refusal code is defined for it.
+- Rotation must bind `gen`: suspension and reinstatement keep the version, so an unresolved rotation request bound
+  to its version alone would apply as a new rotation after them. A local scratch experiment (node:sqlite) showed
+  this. It is not committed.
+
+Reads required before the endpoints, built with them (L17):
+- the identity's generation, for self-revocation;
+- a restrictions read giving the revision and the record ids, for restriction and lift;
+- an operator identity read giving the generation and the live suspension's id, for suspension and reinstatement.
+
+**Voids (L1, L2, L3, L18).** `coord_voidable` is the one definition of the void set, and `coord-voids.js` reads it by
+(identity, kind):
+- the guard's count, recorded on the event as `voided`;
+- the effect, one `INSERT ... SELECT` for every kind at once, which must insert exactly that count;
+- the post-condition `allVoided`;
+- the redemption check `notVoided`.
+
+The rules read the same view:
+- a void needs a restriction, suspension or revocation event, at that event's time, for a code in that event's set,
+  within its count;
+- a restriction, suspension or revocation is recorded only once its count is void and nothing in its set is left.
+
+The set reads codes, grants and voids only, never an identity's status or restrictions, so a change cannot move its
+own set.
+
+| Codes | Restriction in *k* | Suspension, permanent revocation |
+|---|---|---|
+| issued through the identity's live steward grant (enrollment and role codes), expired or not | of kind *k* | every kind |
+| role codes bound to the identity, issued through a live grant | of kind *k* | every kind |
+| bootstrap codes bound to the identity | never (*k* is initialized, so they are dead already) | every kind |
+| issued through an ended grant | never: dead already, for good | never |
+| operator enrollment codes (no bound identity) | never | never |
+| redeemed or cancelled codes | never | never |
+
+A voided code keeps its row and stays outstanding. It still counts towards quotas and its target's one-code limit
+until it is cancelled (L3), and it may be cancelled. It never redeems: every redemption refuses it as `code_invalid`,
+and `coord_codes_void_final` refuses to mark it redeemed. A lift or reinstatement revives nothing.
+
+Since the 008D.1 final review, two more rules hold, so SQL that never closes the code still gets nothing:
+- `coord_roles_void_code` refuses a role grant from a voided code;
+- `coord_kind_init_void_code` refuses a kind initialization from one.
+
+Like the other insert rules they run before conflict resolution. Every insertion form is refused: `OR REPLACE`,
+`REPLACE`, `OR IGNORE`, `OR FAIL`, `OR ABORT`, `OR ROLLBACK` and both upserts. A batch that attempts one rolls back
+whole, its event included (test IR15). A code voided only after its grant was written is still refused its closing by
+`coord_codes_void_final`. These are integrity rules for application SQL, not a boundary against a privileged database
+operator. Neither rebuilds `coord_codes` or changes its states.
+
+**Last-effective-steward guards (`coord-authority.js`).**
+- A restriction keeps `stewardRemains(k, rid)` as its guard and as its post-condition.
+- A suspension or revocation keeps `everyKindKeepsSteward(rid)` as its guard and `stewardsKeptAfter(rid)` as its
+  post-condition. The post-condition rebuilds the kinds where the identity was an effective steward from facts the
+  change does not alter: a live steward grant and no live restriction there.
+
+One condition covers every kind, so the change applies everywhere or nowhere. A kind where the identity is not
+effective is never checked (its grant ended, it is restricted there, or the kind already has no effective steward), so
+it blocks nothing (L10). Nothing restores an initialized kind with no effective steward. Such a kind is an exceptional
+integrity or operational incident for the §7 procedure. Through the operations it is refused (test IR13). It could
+still come from a restore, out-of-band intervention, or platform behaviour not yet verified (P2).
+
+**Recovery invalidation (COORD §9.4).** Enrollment recovery also requires generation 0. Any suspension, even one
+reinstated inside the window and in the same second, therefore ends it for good, and so does a revocation. A kind
+restriction does not. A rotation event records the generation it was made in, so rotation recovery (008D.3) can require
+the identity to be in it still. A recovery commitment is used by one event, enrollment or rotation: a unique index, and
+enrollment refuses a reused one as `commitment_reused`.
+- `commitment_reused` comes after `code_invalid`. A caller without an eligible code gets `code_invalid` whatever the
+  commitment, and nothing is written (test IR7).
+- The identical committed enrollment, its answer lost, is acknowledged and not refused by its own commitment.
+- A reinstated identity's ordinary credential works again, a previously compromised one included, although its
+  earlier recoveries stay invalid for good (COORD §9.1). Reinstatement keeps the credential version and rotates
+  nothing.
+
+**The operator (L7, L19).**
+- `OPERATOR` (`coord-op.js`) runs `suspend` and `reinstate` only, at identity scope only, with actor `operator` and
+  fingerprint principal `operator`. No other principal runs those two actions, and the database refuses the actor
+  `operator` on any other action.
+- The caller must check the presented secret first with `presentedRefusal(env, 'COORD_OPERATOR_SECRET', secret)`
+  (`coord-keys.js`). That is the one constant-time check, shared with the bootstrap secret.
+- The principal grants no role, code issuance, bootstrap, credential operation, read or SQL.
+
+**Runner.** The event fields above are stored and reported on the event of an applied or replayed change; the
+commitment is stored and never reported. A check that reads events must exclude this attempt's own event, because the
+diagnosis reads every check again after the guard has written it (enrollment's `commitment_reused` does; rotation's
+will). The runner's diagnosis, `actorCheck`, `identity()` and target eligibility read restrictions through
+`restrictedIn`. No production module names `coord_restrictions`.
+
+**Fixtures.** `test/coord-states.js` writes each state the way the operations will: the event, the voids, then the
+record and the status or version. It skips the operations' guards, so a test that builds a state an operation would
+refuse says so.
+
+Evidence: node:sqlite and Node's WebCrypto, one call at a time (`test/coord-identity-rules.test.js`, IR1 to IR15, and
+the rewritten fixtures of the other suites). The 008D-shaped changes in IR6 and IR9 to IR13 are test scaffolding built
+from this infrastructure, not the 008D.2 operations. Nothing here ran on workerd or deployed D1, and competing changes
+are interleaved sequentially only.
+
+Platform verification, in addition to the 008C list (P1, P2, P5):
+- the migration as wrangler applies it: whether it is atomic, the `coord_assert` abort, how a partial application is
+  detected and repaired. D1 migration atomicity and a safe repair procedure both remain unverified;
+- `ALTER TABLE ADD COLUMN` with a CHECK on STRICT tables, `DROP VIEW` and `DROP TABLE`;
+- views with a CTE and UNION read by triggers;
+- partial unique indexes on `coord_events`;
+- the voided-code rules on grants and initializations in every insertion form, and the rollback of a batch that
+  attempts one;
+- per-row trigger visibility within one `INSERT ... SELECT` (the void count bound);
+- the `changes` reported for a multi-row `INSERT ... SELECT`;
+- foreign keys to `coord_kind_init`;
+- concurrency of the multi-kind guards;
+- the void statement's time with full quotas (P5).
+
+Required before 008D.2's endpoints:
+- the reads above: generations, restriction revisions, and restriction and suspension ids for authorized callers;
+- the outstanding-code read (COORD §9.5) and the roles read (COORD §10.1);
+- the operator's secret checked with `presentedRefusal` before `OPERATOR` is used;
+- primary-database reads for every guard;
+- the operator's runbook (O10). It must say who authorizes a suspension or reinstatement and how that is recorded;
+  the checks before acting, including that §5 refuses to suspend a last steward; when the secret is set and removed;
+  and how a suspension's id is found. On compromised credentials it must say that suspension contains access but
+  reinstatement restores the same credential, including a stolen one (L11), and that a new identity inherits none of
+  the old one's authority or credit;
+- a separate review of database restores, which undo revocations, suspensions, restrictions, rotations and voids;
+- endpoint security and failure throttling (O14), which also bound handle and commitment probing;
+- platform verification P1, P2 and P5 (above).
+
+Required of 008D.3 (rotation and its recovery): the bindings above, `gen` included; recovery that requires the exact
+committed rotation, its version still current and its generation unchanged (COORD §9.4); and a check that reads
+events and excludes this attempt's own event.
 
 ## Limits
 

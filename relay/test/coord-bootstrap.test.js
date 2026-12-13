@@ -1,8 +1,8 @@
 // Bootstrap (008C.2) over the node:sqlite D1 fake (d1.js): the bootstrap secret (BA), the operator's issuance (BI) and
 // cancellation (BC) of operator codes, mode B redemption (BR), lost responses and pre-commit aborts (BL), and the
 // sources (BZ). Kinds kind_a and kind_b are synthetic, registered by these tests only; secrets, ids and handles are
-// synthetic. State is built through the operations themselves; raw SQL only sets identity status, restrictions and
-// the schema version, as 008D and operators would.
+// synthetic. State is built through the operations themselves; identity status, credential versions and restrictions
+// through their events (coord-states.js, migration 0004); raw SQL only sets the schema version.
 // Evidence: node:sqlite and Node's WebCrypto, one call at a time. Nothing here ran on D1 or workerd, and no test shows
 // behaviour under concurrent batches: competing requests are interleaved sequentially.
 import { test } from 'node:test';
@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MIGRATIONS, fakeD1 } from './d1.js';
+import * as states from './coord-states.js';
 import { ADMIN, INSTALL_ID, call, fakeEnv } from './fake.js';
 import { COORD } from '../public/_worker.js/config.js';
 import { codeDigest, parseCode } from '../public/_worker.js/coord-codes.js';
@@ -49,6 +50,8 @@ const get = (d1, sql, ...v) => { const r = d1.raw.prepare(sql).get(...v); return
 const count = (d1, table, where = '1') => get(d1, `SELECT count(*) AS n FROM ${table} WHERE ${where}`).n;
 const exec = (d1, sql) => d1.raw.exec(sql);
 const refused = (error) => ({ ok: false, error });
+// The lifecycle fields every event reports (migration 0004): none for the 008C actions.
+const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null });
 
 const opEnroll = (d1, input = {}, secret = BS, env = ENV) =>
   issueOperatorEnrollmentCode(d1, env, secret, { kind: KIND_A, nonce: nonce(), ...input });
@@ -203,7 +206,7 @@ test('BI2 a bootstrap code is bound at issuance to one existing identity, as ste
 test('BI3 issuance refusals change nothing: kind, initialization, bound identity, schema and the request form', async () => {
   const d1 = world();
   await initialize(d1, 'kind_b', C);
-  exec(d1, `UPDATE coord_identities SET status = 'suspended' WHERE rid = '${B}'`);
+  states.suspend(d1, B);
   const cases = [
     [() => opEnroll(d1, { kind: 'kind_z' }), 'kind_unsupported'], [() => opBoot(d1, { kind: 'kind_z' }), 'kind_unsupported'],
     [() => opEnroll(d1, { kind: 'kind_b' }), 'kind_initialized'], [() => opBoot(d1, { kind: 'kind_b', rid: A }), 'kind_initialized'],
@@ -215,15 +218,17 @@ test('BI3 issuance refusals change nothing: kind, initialization, bound identity
     await unchanged(d1, () => opBoot(d1, input), refused('bad_request'), 0);
   }
   await unchanged(d1, () => issueOperatorEnrollmentCode(d1, ENV, BS, null), refused('bad_request'), 0);
-  // Revoked, or restricted in this kind: ineligible. Restricted in another kind only: eligible.
-  exec(d1, `UPDATE coord_identities SET status = 'revoked' WHERE rid = '${B}'`);
+  // Revoked: ineligible. Restricted in this kind: impossible, since a bootstrap code's kind is not initialized and a
+  // restriction needs an initialized kind (0004), so the schema refuses that state. Restricted in another kind only
+  // (C, kind_b's only steward: a restriction the operation would refuse, built by the fixture): eligible.
+  states.reinstate(d1, B);
+  states.revoke(d1, B);
   await unchanged(d1, () => opBoot(d1, { rid: B }), refused('target_ineligible'));
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0)`);
-  await unchanged(d1, () => opBoot(d1, { rid: A }), refused('target_ineligible'));
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${C}', 'kind_b', 'test_reason', 0)`);
+  assert.throws(() => states.restrict(d1, A, KIND_A), /FOREIGN KEY/);
+  states.restrict(d1, C, 'kind_b');
   assert.equal((await opBoot(d1, { rid: C })).internal.outcome, 'applied');
   // The exact schema is checked inside the transaction, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (4)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (5)');
   await unchanged(d1, () => opEnroll(d1, { kind: 'kind_z' }), refused('coord_schema_mismatch'));
 });
 
@@ -299,7 +304,7 @@ test('BR1 redemption initializes the kind for good: one event, the initializatio
   assert.deepEqual(out.external, { ok: true, replay: false, kind: KIND_A, role: 'steward', grant_id: get(d1, 'SELECT id FROM coord_roles').id });
   const ev = out.internal.event;
   assert.deepEqual({ ...ev, id: null, grant_id: null }, { id: null, at: T0 + 60, actor: A, subject: A, kind: KIND_A, role: 'steward',
-    code_id: b.code_id, grant_id: null });
+    code_id: b.code_id, grant_id: null, ...NO_LIFECYCLE });
   assert.ok(isId('g', ev.grant_id));
   assert.deepEqual(get(d1, 'SELECT * FROM coord_kind_init'), { kind: KIND_A, rid: A, code_id: b.code_id, event_id: ev.id, at: T0 + 60 });
   assert.deepEqual(get(d1, 'SELECT * FROM coord_roles'), { id: ev.grant_id, rid: A, role: 'steward', kind: KIND_A, code_id: b.code_id,
@@ -328,15 +333,16 @@ test('BR2 a refused redemption changes nothing and leaves the code outstanding: 
     [() => redeem(d1, forA.code, { nonce: 'n' }), 'bad_request'],
   ];
   for (const [run, error] of cases) await unchanged(d1, run, refused(error));
-  // The actor's current credential version, status and kind restriction, inside the transaction.
-  for (const [sql, error, tv] of [[`UPDATE coord_identities SET tv = 2 WHERE rid = '${A}'`, 'credential_outdated', 1],
-    [`UPDATE coord_identities SET status = 'suspended' WHERE rid = '${A}'`, 'identity_suspended', 2],
-    [`UPDATE coord_identities SET status = 'active' WHERE rid = '${A}';
-      INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0)`, 'identity_restricted', 2]]) {
-    exec(d1, sql);
+  // The actor's current credential version and status, inside the transaction. A kind restriction never applies here:
+  // a bootstrap code's kind is not initialized, and a restriction needs an initialized kind (0004).
+  for (const [change, error, tv] of [[() => states.rotate(d1, A), 'credential_outdated', 1],
+    [() => states.suspend(d1, A), 'identity_suspended', 2]]) {
+    change();
     await unchanged(d1, () => redeem(d1, forA.code, {}, A, tv), refused(error));
   }
-  exec(d1, `UPDATE coord_identities SET status = 'revoked' WHERE rid = '${A}'`);
+  states.reinstate(d1, A);
+  assert.throws(() => states.restrict(d1, A, KIND_A), /FOREIGN KEY/);
+  states.revoke(d1, A);
   await unchanged(d1, () => redeem(d1, forA.code, {}, A, 2), refused('identity_revoked'));
   await unchanged(d1, () => redeem(d1, forA.code, {}, A, 3), refused('unauthorized'));
   assert.equal(count(d1, 'coord_codes', "state = 'outstanding'"), 4);
@@ -401,10 +407,12 @@ test('BR4 the identical redemption again is answered from its event while the re
   for (const [by, changed] of [[A, { code: other.code }], [A, { kind: 'kind_b', code: other.code }], [B, {}]]) {
     await unchanged(d1, async () => redeemBootstrapCode(d1, await cred(by), { ...input, ...changed }), refused('request_reused'));
   }
-  // A historical event grants nothing now: the replay needs the redeemer's current credential and standing.
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0)`);
+  // A historical event grants nothing now: the replay needs the redeemer's current credential and standing. (A is the
+  // kind's only steward: a restriction the operation would refuse, built by the fixture.)
+  states.restrict(d1, A, KIND_A);
   await unchanged(d1, async () => redeemBootstrapCode(d1, await cred(), input), refused('identity_restricted'));
-  exec(d1, `DELETE FROM coord_restrictions; UPDATE coord_identities SET tv = 2 WHERE rid = '${A}'`);
+  states.lift(d1, A, KIND_A);
+  states.rotate(d1, A);
   await unchanged(d1, async () => redeemBootstrapCode(d1, await cred(A, 1), input), refused('credential_outdated'));
   assert.equal((await redeemBootstrapCode(d1, await cred(A, 2), input)).internal.outcome, 'replayed');
 });
@@ -506,11 +514,11 @@ test('BZ1 the 008C.2 modules: imports, no logging or network, off every route; B
   const imports = (f) => [...source(f).matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort();
   const MODULES = ['coord-bootstrap.js', 'coord-issue.js', 'coord-enroll.js'];
   assert.deepEqual(imports('coord-bootstrap.js'), ['coord-authority.js', 'coord-codes.js', 'coord-ids.js', 'coord-keys.js',
-    'coord-op.js', 'research-auth.js', 'sign.js']);
+    'coord-op.js', 'coord-voids.js', 'research-auth.js']); // 008D.1: the secret check moved to coord-keys.js; voids
   assert.deepEqual(imports('coord-issue.js'), ['config.js', 'coord-authority.js', 'coord-bootstrap.js', 'coord-codes.js',
     'coord-ids.js', 'coord-op.js', 'research-auth.js']);
   assert.deepEqual(imports('coord-enroll.js'), ['config.js', 'coord-authority.js', 'coord-codes.js', 'coord-ids.js',
-    'coord-op.js', 'coord-store.js', 'coord.js', 'research-auth.js']);
+    'coord-op.js', 'coord-store.js', 'coord-voids.js', 'coord.js', 'research-auth.js']);
   for (const f of MODULES) {
     assert.doesNotMatch(source(f), /console\.|\bfetch\(|RELAY_KV|headers\.get|\bbearer\(|Date\.now|RESEARCH_TOKEN_SECRET|plsr1/, f);
     // Duplicates are errors, never silent no-ops: no conflict clause or REPLACE anywhere in the operations' SQL.
@@ -539,7 +547,7 @@ test('BZ1 the 008C.2 modules: imports, no logging or network, off every route; B
     assert.match(body.slice(0, body.indexOf('\n}\n')), /^ {2}const stop = await operator\(env, secret, input,[\s\S]*?\n {2}if \(stop\) return stop;\n/m, name);
   }
   assert.equal([...issue.matchAll(/by: BOOTSTRAP/g)].length, 3);
-  // No module writes a registry, and the migrations stay as committed: 008C.2 adds none.
+  // No module writes a registry, and the migrations stay as committed: 008C.2 adds none, 008D.1 adds 0004 (IR1).
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
-    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql']);
+    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']);
 });

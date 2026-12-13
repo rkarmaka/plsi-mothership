@@ -1,6 +1,7 @@
-// SQL conditions over coord_effective_roles (contracts/COORD.md §4.4, §5), for the guards of protected changes. Each
-// takes SQL expressions, never request text: a bound name (@actor_rid) or a column of a joined row (c.issuer_grant).
-// Every authority and last-steward check reads the view, so a stored role row alone never counts.
+// SQL conditions for the guards and post-conditions of protected changes (COORD §3.2, §4.4, §5, §10.1): authority
+// over coord_effective_roles, restrictions, and the expected prior state of a lifecycle change. Each takes
+// SQL expressions, never request text: a bound name (@actor_rid) or a column of a joined row (c.issuer_grant). Every
+// authority and last-steward check reads the view, so a stored role row alone never counts.
 
 const EXPR = /^(@[a-z_][a-z0-9_]*|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)$/;
 const ROLES = new Set(['steward', 'reviewer']);
@@ -36,3 +37,32 @@ export const everyKindKeepsSteward = (rid) => 'NOT EXISTS (SELECT 1 FROM coord_e
   + `WHERE mine.rid = ${expr(rid)} AND mine.role = 'steward' `
   + 'AND NOT EXISTS (SELECT 1 FROM coord_effective_roles AS other '
   + `WHERE other.kind = mine.kind AND other.role = 'steward' AND other.rid IS NOT ${expr(rid)}))`;
+
+// rid has a live restriction in the kind (migration 0004's coord_kind_restrictions). The one definition that the actor
+// check and the read-time identity check, the runner's diagnosis (coord-op.js) and a target's eligibility
+// (coord-issue.js) read; coord_effective_roles states the same in SQL.
+export const restrictedIn = (rid, kind) => 'EXISTS (SELECT 1 FROM coord_kind_restrictions '
+  + `WHERE rid = ${expr(rid)} AND kind = ${expr(kind)} AND lifted_at IS NULL)`;
+
+// After a change to rid's whole identity (suspension, permanent revocation), every kind where rid was an effective
+// steward still has one: the post-condition of everyKindKeepsSteward. rid is effective nowhere after the change, so
+// those kinds are rebuilt from facts the change does not alter: a live steward grant of rid's (grants exist only in
+// initialized kinds) with no live restriction of rid's in its kind. rid's status is not read. A kind where rid was not
+// effective (restricted there, its grant ended) is not checked, so a kind that already had no effective steward blocks
+// nothing (L10). One condition covers every kind, so the change keeps all of them or applies nowhere.
+export const stewardsKeptAfter = (rid) => 'NOT EXISTS (SELECT 1 FROM coord_roles AS mine '
+  + `WHERE mine.rid = ${expr(rid)} AND mine.role = 'steward' AND mine.ended_at IS NULL `
+  + `AND NOT ${restrictedIn('mine.rid', 'mine.kind')} `
+  + 'AND NOT EXISTS (SELECT 1 FROM coord_effective_roles AS other '
+  + `WHERE other.kind = mine.kind AND other.role = 'steward' AND other.rid IS NOT ${expr(rid)}))`;
+
+// Expected prior state (COORD §10.1; 008D). A request that creates a lifecycle record names the state it was built
+// against, as a fingerprint parameter, and its guard compares it with these inside the transaction, so a request
+// left unresolved never applies after an intervening cycle. Both are counts that only rise, never times.
+// rid's restriction revision in the kind: its restrictions and lifts there, 0 before the first. Records are never
+// deleted and a lift is never undone, so every restriction and every lift moves it on by one.
+export const restrictionRevision = (rid, kind) => '(SELECT count(*) + count(lifted_at) FROM coord_kind_restrictions '
+  + `WHERE rid = ${expr(rid)} AND kind = ${expr(kind)})`;
+// rid's lifecycle generation (migration 0004): 0 at creation, one more at each suspension, reinstatement and permanent
+// revocation; NULL for an unknown identity. A rotation leaves it, so rotating never makes a pending suspension stale.
+export const identityGeneration = (rid) => `(SELECT gen FROM coord_identities WHERE rid = ${expr(rid)})`;

@@ -4,37 +4,20 @@
 // redeeming it needs that identity's own current credential. Before issuing one, the operator verifies out of band
 // that the intended person controls that identity and its credential: the relay makes no identity-verification claim.
 // Nothing here logs, stores or echoes a secret, a code or a credential.
-import { enc, same, sha256Hex } from './sign.js';
-import { coordKey } from './coord-keys.js';
+import { presentedRefusal } from './coord-keys.js';
 import { CURRENT, answered, protectedChange } from './coord-op.js';
 import { codeDigest, parseCode, parseNonce } from './coord-codes.js';
 import { newId } from './coord-ids.js';
 import { kindInitialized } from './coord-authority.js';
+import { notVoided } from './coord-voids.js';
 import { actorCheck } from './research-auth.js';
 
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
-const MAX_PRESENTED = 256; // longer than any well-formed secret (128 hex digits); longer text is refused unhashed
 
-// Why the presented secret does not authenticate the operator, or null when it does. 'coord_not_configured':
-// COORD_BOOTSTRAP_SECRET is missing, malformed or shares key material with another secret (coord-keys.js), so every
-// presented value fails closed. 'coord_unavailable': the crypto implementation failed. 'unauthorized': anything else
-// that is not exactly the configured text. The SHA-256 digests of the two texts are compared in constant time, so the
-// comparison reveals neither the secret's bytes nor its length. The answer never names the secret or the value.
-export async function bootstrapRefusal(env, presented) {
-  let key;
-  try { key = await coordKey(env, 'COORD_BOOTSTRAP_SECRET'); } catch { return 'coord_unavailable'; }
-  if (!key) return 'coord_not_configured';
-  if (typeof presented !== 'string' || presented.length > MAX_PRESENTED || !presented.isWellFormed()) {
-    return 'unauthorized';
-  }
-  let digests;
-  try {
-    digests = await Promise.all([presented, env.COORD_BOOTSTRAP_SECRET].map((t) => sha256Hex(enc.encode(t))));
-  } catch {
-    return 'coord_unavailable';
-  }
-  return same(digests[0], digests[1]) ? null : 'unauthorized';
-}
+// Why the presented secret is not the operator's bootstrap secret, or null when it is: 'coord_not_configured'
+// (COORD_BOOTSTRAP_SECRET missing, malformed or sharing key material with another secret), 'coord_unavailable' or
+// 'unauthorized', from the shared constant-time check (coord-keys.js presentedRefusal).
+export const bootstrapRefusal = (env, presented) => presentedRefusal(env, 'COORD_BOOTSTRAP_SECRET', presented);
 
 const refusal = (error) => answered({ ok: false, outcome: 'refused', error });
 
@@ -71,7 +54,8 @@ const POST = Object.freeze([
 // Redeems a bootstrap code: the bound identity, acting with its own current credential, becomes the first steward of
 // the code's kind, which is then initialized for good. cred: from credential(). input: {kind, code, nonce}. One
 // protected change: the audit event, then the effects above, each counted, then POST. A code that is unknown, of
-// another kind, bound to another identity, closed or expired is one refusal, code_invalid; then kind_initialized.
+// another kind, bound to another identity, closed, expired or void (coord-voids.js) is one refusal, code_invalid;
+// then kind_initialized.
 // The identical request after a commit (a lost response) is answered from its event while the redeemer's credential
 // is current and it is active and unrestricted in the kind; it grants nothing again. Returns {internal, external}
 // (coord-op.js answered()); external on success: {ok, replay, kind, role, grant_id}, the steward grant this redemption
@@ -90,7 +74,7 @@ export async function redeemBootstrapCode(binding, cred, input) {
     event: { subject: '@actor_rid', role: "'steward'", code_id: 'c.id', grant_id: '@grant_id' },
     checks: [
       { error: 'code_invalid', sql: "c.id IS NOT NULL AND c.rid = @actor_rid AND c.state = 'outstanding' "
-        + 'AND c.expires_at > clock.now' },
+        + `AND c.expires_at > clock.now AND ${notVoided('c.id')}` },
       { error: 'kind_initialized', sql: `NOT ${kindInitialized('@scope_kind')}` },
       { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_roles WHERE id = @grant_id)' },
     ],

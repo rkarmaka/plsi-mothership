@@ -16,7 +16,7 @@ import { COORD } from './config.js';
 import { BOOTSTRAP, CURRENT, answered, protectedChange } from './coord-op.js';
 import { newCode, parseNonce } from './coord-codes.js';
 import { isId, newId } from './coord-ids.js';
-import { kindInitialized } from './coord-authority.js';
+import { kindInitialized, restrictedIn } from './coord-authority.js';
 import { actorCheck } from './research-auth.js';
 import { bootstrapRefusal } from './coord-bootstrap.js';
 
@@ -44,8 +44,8 @@ const UNINITIALIZED = { error: 'kind_initialized', sql: `NOT ${kindInitialized('
 // The identity a bootstrap or role code is bound to (@rid): it exists, is active and is not restricted in the scope's
 // kind.
 const TARGET = 'LEFT JOIN coord_identities AS target ON target.rid = @rid';
-const TARGET_ELIGIBLE = { error: 'target_ineligible', sql: "target.status = 'active' AND NOT EXISTS (SELECT 1 "
-  + 'FROM coord_restrictions WHERE rid = target.rid AND kind = @scope_kind)' };
+const TARGET_ELIGIBLE = { error: 'target_ineligible',
+  sql: `target.status = 'active' AND NOT ${restrictedIn('target.rid', '@scope_kind')}` };
 
 // The roles a role code may grant (COORD §4.3). No executor code until the executor endpoints are specified (O8).
 const CODE_ROLES = Object.freeze(['steward', 'reviewer']);
@@ -187,8 +187,9 @@ export async function cancelOperatorCode(binding, env, secret, input) {
 }
 
 // An effective steward of the kind cancels any steward's code of the kind, enrollment or role, outstanding, expired or
-// not (§4.3, D5). Nothing cancels codes automatically: a code issued through a grant that has since ended stays
-// outstanding, never redeems, and still counts towards its target's code_outstanding until it is cancelled.
+// not (§4.3, D5). Nothing cancels codes automatically: a code issued through a grant that has since ended, or one
+// voided by a restriction, suspension or permanent revocation (coord-voids.js), stays outstanding, never redeems, and
+// still counts towards its quotas and its target's code_outstanding until it is cancelled (008D L3).
 // cred: from credential(). input: {kind, code_id, nonce}. External as above.
 export async function cancelStewardCode(binding, cred, input) {
   const { kind, code_id: codeId, nonce } = input ?? {};

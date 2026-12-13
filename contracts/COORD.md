@@ -122,7 +122,16 @@ is.
 | `suspended` | the operator, exceptionally (§7, §9.1) | every protected operation is refused; no effective authority anywhere | by the operator only |
 | `revoked` | the identity itself (§9.1) | permanent: every protected operation is refused; the id and handle stay reserved; attribution is kept | never |
 
-The storage names for status, restrictions and roles are OPEN.
+[008D.1, 2026-12-12] Storage (migration 0004):
+- status and the lifecycle generation `gen` (0 at creation, one more at each suspension, reinstatement and permanent
+  revocation) are on `coord_identities`;
+- restrictions are permanent records in `coord_kind_restrictions` (`x_` ids, live until lifted), in initialized kinds
+  only;
+- suspensions are permanent records in `coord_suspensions` (`s_` ids, live until reinstated);
+- roles are in `coord_roles`.
+
+Every change of status, credential version or generation is tied to the one event that produced it (relay/README.md).
+The operations that restrict, lift, suspend, reinstate and revoke are 008D.2; rotation is 008D.3.
 
 ### 3.3 Credential [DIRECTION]
 
@@ -252,8 +261,31 @@ redeemer restricted in that kind, are refused without spending the code.
 - an identity never issues a role code to itself, and at most one role code is outstanding per target identity, role
   and kind;
 - suspension, restriction and permanent revocation of the issuer must keep its affected outstanding codes from ever
-  becoming usable again, even after the suspension or restriction is lifted. The atomic invalidation that does this
-  belongs to those operations (DEFERRED to 008D); until then they do not exist.
+  becoming usable again, even after the suspension or restriction is lifted. [008D.1] Such a change voids those codes
+  in its own transaction (`coord_code_voids`) and is recorded only once it has. A void is permanent, and a voided
+  code never redeems. The operations themselves are 008D.2.
+
+[POLICY, 008D review, 2026-12-12] Voids (L1, L2, L3, L18):
+
+- one event voids many codes: one void record per code names the code, the voiding event and that event's time. The
+  event records how many it voided;
+- a restriction in kind *k* voids, in *k*:
+  - the outstanding codes issued through the identity's live steward grant;
+  - the outstanding role codes bound to the identity, issued through a live grant;
+- a suspension or permanent revocation voids those in every kind, and the outstanding bootstrap codes bound to the
+  identity;
+- expired outstanding codes are voided too;
+- these are never voided:
+  - codes issued through an ended grant, which are already permanently dead;
+  - operator enrollment codes, which have no bound identity;
+  - redeemed and cancelled codes;
+- a voided code stays outstanding in its record. It still counts towards quotas and its target's limit until it is
+  cancelled, and it may be cancelled. Nothing releases quota automatically;
+- a lift or reinstatement revives nothing;
+- [008D.1 final review, 2026-12-12] the database refuses to create a role grant or a kind initialization from a voided
+  code, even from SQL that never closes the code, in every insertion form, and the whole transaction rolls back. It
+  still refuses to mark a voided code redeemed. The code-state model is unchanged. These are integrity rules for
+  application SQL, not a boundary against a privileged database operator.
 
 [POLICY, 008C.3 review, 2026-12-12] Role codes:
 
@@ -312,6 +344,19 @@ effective-authority view inside the change's transaction and checked again by a 
 grant (§10.1); the guard applies to that grant unchanged. Permanent revocation,
 suspension and restriction are 008D. Concurrent removals are shown interleaved sequentially on node:sqlite only (P2).
 
+[008D.1, 2026-12-12] The guards for those three exist (`coord-authority.js`), and their operations are 008D.2:
+- a restriction checks that another effective steward of its kind remains, before and after;
+- a suspension or permanent revocation checks every kind where the identity is an effective steward. Its
+  post-condition rebuilds those kinds from facts the change does not alter: a live steward grant and no live
+  restriction there;
+- one condition covers every kind, so a change applies everywhere or nowhere;
+- a kind where the identity is not an effective steward is not checked (its grant ended, it is restricted there, or
+  the kind already has no effective steward). Such a kind never blocks an otherwise valid change (L10).
+
+Nothing restores an initialized kind that has no effective steward. Such a state is an exceptional integrity or
+operational incident for §7. The operations refuse to create one, but a restore, an out-of-band change, or platform
+behaviour not yet verified (P2) could still produce it.
+
 ## 6. Bootstrap (ID-3) [POLICY]
 
 Bootstrap initializes one explicitly supported kind scope by giving it its first steward. Issuing a bootstrap code
@@ -367,7 +412,8 @@ This contract does not specify the recovery statements, and nothing implements t
   separated; both are unique.
 - A code is single use, enforced in the redemption transaction, so concurrent redemptions cannot both succeed.
 - Each code's expiry is fixed at issuance (§8.2) and checked on the service clock inside the redemption transaction.
-  An authorized party may cancel a code before it is redeemed (§4.3, D5). A cancelled or expired code never redeems.
+  An authorized party may cancel a code before it is redeemed (§4.3, D5). A cancelled, expired or voided code (§4.5)
+  never redeems.
 - [POLICY, D9] Refusals use fixed, non-sensitive error codes. A caller who has not authenticated cannot use them to
   tell code records or identities apart. The final HTTP statuses and failure throttling are DEFERRED to the endpoint
   stage.
@@ -410,8 +456,25 @@ integration.
 | Global suspension, and reinstatement | the operator, exceptionally | status `suspended`, or back to `active` | last steward (§5) for a suspension |
 | Credential recovery | — | DEFERRED | — |
 
-What revocation or suspension does to domain state (live assignments, memberships, ownership) is DOMAIN. The
-operator's mechanism for suspension is OPEN. It is neither `ADMIN_KEY` nor a standing application administrator (§7).
+What revocation or suspension does to domain state (live assignments, memberships, ownership) is DOMAIN.
+
+[POLICY, L7, 2026-12-12] The operator suspends and reinstates through a separate principal (`OPERATOR`),
+authenticated by `COORD_OPERATOR_SECRET`. That secret shares no key material with any other COORD or WIRE secret.
+- The principal runs those two actions only, at identity scope only. The database refuses the actor `operator` on
+  any other action.
+- It grants no scientific role, code issuance, bootstrap, credential rotation or recovery, read or SQL.
+- It is neither `ADMIN_KEY` nor a standing application administrator (§7).
+- The presented secret is checked in constant time before the principal is used.
+- The secret and the principal exist since 008D.1; the operations are 008D.2.
+
+Suspension and reinstatement keep the identity's grants (L20) and its credential version: neither changes `tv`
+(008D.1 final review, 2026-12-12).
+
+On a compromised credential (L11): suspension contains access, but reinstatement restores the same credential, a
+stolen one included. A reinstated identity's ordinary credential works again, a previously compromised one included,
+although every credential recovery opened before the suspension stays invalid for good (§9.4). Reinstatement does
+not rotate the credential and does not make the identity safe again. The person can enroll a new identity, which
+inherits none of the old one's authority or credit (§9.3). The operator's runbook (O10) must say so.
 
 ### 9.2 Deferred [DEFERRED]
 
@@ -437,7 +500,7 @@ Until a recovery mechanism is approved, a lost credential cannot be replaced. Th
 - Losing a credential transfers nothing automatically: no role, no membership and no project ownership (§14).
 - If the identity was a kind's last effective steward, only §7 remains.
 
-### 9.4 Bounded nonce-bound replay for enrollment and rotation [DIRECTION; enrollment POLICY (D3); rotation OPEN]
+### 9.4 Bounded nonce-bound replay for enrollment and rotation [DIRECTION; enrollment POLICY (D3); rotation POLICY (L8, 2026-12-12)]
 
 **Problem.** Enrollment and rotation commit a credential that the server does not store. If the response is lost,
 the client has no credential (after enrollment) or only an invalidated one (after rotation).
@@ -497,7 +560,32 @@ from an intercepted copy of it: whichever arrives first is applied, and its answ
 Intercepting the recovery request (code and nonce) yields the credential within the window. The transport (TLS) is
 the protection against all three.
 
-The rotation part below is unchanged and still OPEN (008D).
+The rotation part below was approved on the 008D review (L8, L9, L13, 2026-12-12) and is built in 008D.3. The
+recovery accepts the superseded credential in that one operation only; ordinary authentication is unchanged.
+
+[POLICY, 008D review, 2026-12-12] Recovery invalidation:
+- a suspension permanently ends every earlier outstanding recovery of the identity, enrollment or rotation, even if
+  the identity is reinstated within the original window. Permanent revocation ends it too. A kind restriction alone
+  does not (L9);
+- the identity's lifecycle generation carries this, never a comparison of times. Enrollment recovery requires
+  generation 0 (in force since 008D.1). A rotation's event records the generation it was made in, and its recovery will
+  require the identity to be in that generation still (008D.3);
+- a recovery commitment is used by one event, enrollment or rotation. A unique index enforces it, and enrollment
+  refuses a reused commitment as `commitment_reused` (008D.1). So one recovery nonce never opens two recoveries.
+
+[008D.1 final review, 2026-12-12]
+- `commitment_reused` is checked after `code_invalid` and `handle_taken`. A caller without an eligible enrollment code
+  gets `code_invalid` whatever the commitment, so it cannot probe stored commitments. The holder of an eligible code
+  learns only whether a commitment it already knows is in use: no commitment, event id or recovery nonce is ever
+  answered. Endpoint throttling (O14) bounds this as it bounds handle probing.
+- The identical committed enrollment, sent again, is acknowledged and never refused as `commitment_reused`: the
+  check does not apply to a replay, and it ignores this attempt's own event.
+- **Required of 008D.3:** a rotation request names the generation it was built against, as well as the credential
+  version it authenticates with. Both go into its fingerprint and its guard, and a mismatch is `state_changed`.
+  Suspension and reinstatement keep the credential version, so the version alone cannot tell that one happened. A
+  rotation request left unresolved would then apply as a new rotation after an intervening suspension and
+  reinstatement (local experiment, node:sqlite). Like every expected-state check, this one does not apply to the
+  acknowledgement of a committed rotation (§10.1).
 
 **Invalidated-credential exception.** A rotation replay authenticates with the credential that the rotation
 invalidated (version current − 1). This exception covers the replay of a rotation response only. It never authorizes
@@ -510,15 +598,22 @@ a normal protected operation.
 | the original credential is compromised and the nonce intercepted | within the window, the attacker obtains the new credential. Rotating because of a compromise is therefore only as strong as the nonce's secrecy during those 15 minutes. A further rotation after the window supersedes the stolen credential |
 | the enrollment code and the nonce are intercepted | within the window, the attacker obtains the new identity's credential, just as if they had intercepted the response |
 | repeated rotations | only the latest committed rotation can be replayed, and only while its version is current |
-| replay after a state change | any intervening change that invalidates eligibility (for example a suspension, a revocation or a later rotation) makes the replay fail. How restrictions in one kind interact with credential operations on a whole identity is OPEN for the focused replay review (O11) |
+| replay after a state change | any intervening change that invalidates eligibility (for example a suspension, a revocation or a later rotation) makes the replay fail, a suspension for good (above). Restrictions in one kind do not affect credential operations on a whole identity (L9) |
 | nonce reuse | a nonce binds to a single operation; reusing it for another operation must be refused |
 
 **Status.** Enrollment recovery is decided above (D3); its storage (the event's `commitment` column) and the
 commitment digest exist locally since 008C.1, and the recovery operation since 008C.2 (`coord-enroll.js`, on no
 route). The window holds while `at <= now < at + 900` on the service clock: a code redeems only while
-`now < expires_at`, and a clock that reads earlier than the commit is refused. Rotation replay is not validated: a
-focused review must settle its authentication, what is stored, its eligibility conditions (including the interaction
-with scoped restrictions) and its refusal codes before it is built.
+`now < expires_at`, and a clock that reads earlier than the commit is refused. Rotation recovery (commit-reveal
+against the event of the rotation, L8) is built in 008D.3. Its eligibility needs:
+- the exact committed rotation;
+- the recovery nonce and the superseded credential;
+- that the rotation's version is still current and its generation unchanged;
+- an active identity;
+- the exact schema;
+- `at <= now < at + 900`.
+
+The clock-rollback limits above apply to it as well.
 
 ### 9.5 Unresolved lost responses [OPEN]
 
@@ -542,8 +637,8 @@ endpoint is exposed (O4). It is not built. It must:
   - usable;
   - expired;
   - permanently invalid: a steward's code whose issuing grant has ended, or an operator code whose kind is
-    initialized (§6). 008D's suspension, restriction and permanent revocation of an issuer also make that issuer's
-    codes permanently invalid (§4.5);
+    initialized (§6), or a voided code (§4.5; `coord_code_voids` since 008D.1), which also covers codes bound to a
+    suspended, restricted or revoked recipient;
 - give each code's id, which an authorized party needs to cancel it (§4.3, D5);
 - never give a code's text or digest.
 
@@ -557,7 +652,7 @@ the change: both commit, or neither does.
 | event id | `e_` and 32 lowercase hex digits, from 16 random bytes (D10) |
 | at | the service timestamp |
 | actor | the research id, or an explicit `bootstrap` or `operator` marker |
-| action | for example `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_redeem` (names OPEN) |
+| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004) |
 | target | the affected research id, code id or scope |
 | scope | `kind:<k>` or `project:<id>`; none for an event that concerns a whole identity |
 | detail | the minimal transition: role and scope, old and new credential version, code type and code id |
@@ -586,11 +681,12 @@ bodies, user-agent strings or any other personal information the event does not 
   its digest (framing below). A matching nonce alone is not a replay: the fingerprint must match too, or the request
   is refused as `request_reused`. Request identification is separate from enrollment recovery (§9.4): different
   nonces and digests.
-- **Principals [POLICY, 2026-12-11].** A change acts as one of three principals, and each runs only its own actions.
-  A research credential (the actor is its research id) runs any registered action except the three below; its
-  operation adds the role authority (§3.4 step 3). The bootstrap secret (actor `bootstrap`) runs `bootstrap_issue`
-  and `bootstrap_cancel` only (§6). An enrollment carries no credential (§8.2), runs `enroll` only and acts as the
-  identity it creates. Neither of the last two is a scientific authority. The database's integrity rules read an
+- **Principals [POLICY, 2026-12-11; operator 2026-12-12].** A change acts as one of four principals, and each runs only
+  its own actions. A research credential (the actor is its research id) runs any registered action except those
+  below; its operation adds the role authority (§3.4 step 3). The bootstrap secret (actor `bootstrap`) runs
+  `bootstrap_issue` and `bootstrap_cancel` only (§6). An enrollment carries no credential (§8.2), runs `enroll` only and
+  acts as the identity it creates. The operator's secret (actor `operator`, §9.1) runs `suspend` and `reinstate` only,
+  at identity scope. None of the last three is a scientific authority. The database's integrity rules read an
   event's actor as authenticated, so this binding is what keeps a change without a credential from acting as the
   identity it names.
 - **The event is the guard.** One authoritative transaction: its first statement writes the audit event only when
@@ -638,6 +734,45 @@ bodies, user-agent strings or any other personal information the event does not 
     id is `request_reused` once the original committed;
   - carried forward: 008D, 008E and 008F apply the same rule wherever an operation targets a versioned or replaceable
     record. This records the requirement only; nothing there is implemented.
+- **Expected prior state [POLICY, 008D review (L6 revised), 2026-12-12; infrastructure 008D.1].** A lift or a
+  reinstatement names its exact record (`restriction_id`, `suspension_id`). A change that creates a lifecycle record
+  names the state it was built against, as a parameter of its fingerprint, and its guard compares it inside the
+  authoritative transaction:
+  - a suspension or a permanent self-revocation names the identity's lifecycle generation;
+  - a restriction names the identity's restriction revision in the kind: the number of its restrictions and lifts
+    there, 0 before the first.
+
+  Both only rise and neither is a time. A rotation leaves the generation alone, so no credential holder can make a
+  pending suspension stale. So:
+  - a request left unresolved across a restriction and lift, or a suspension and reinstatement, never applies;
+  - a request built against the current state meets the operation's ordinary refusals;
+  - a committed request sent again is acknowledged from its event, naming its own record, and never affects a newer
+    one.
+
+  Before the endpoints are exposed, authorized reads must give these: the identity's generation, the restriction
+  revision and record ids, and, for the operator, the generation and the live suspension's id.
+
+  [008D.1 final review, 2026-12-12] The identity-wide generation and the kind-scoped restriction revisions are
+  separate and approved as such. The request fields `rev` and `gen` are approved for 008D.2. Each operation binds:
+
+  | Operation | Binds, in its fingerprint and checked by its guard inside the authoritative transaction |
+  |---|---|
+  | restriction | the expected restriction revision in the kind (`rev`) |
+  | lift | the exact `restriction_id` |
+  | suspension | the expected identity generation (`gen`) |
+  | reinstatement | the exact `suspension_id` |
+  | permanent self-revocation | the expected credential version (its credential's) and the expected identity generation (`gen`) |
+  | rotation (008D.3) | the expected credential version (its credential's) and the expected identity generation (`gen`), §9.4 |
+
+  - A mismatched expected generation or revision is `state_changed`.
+  - The expected-state check applies to a new mutation only, never to the acknowledgement of a committed one. A
+    committed request is never refused because its own success moved the generation or revision on. In the runner
+    the check is an ordinary guard check and never a `replay` check. Current authentication and authorization still
+    apply to the acknowledgement.
+  - `rev` and `gen` are safe non-negative integers. A missing, fractional, negative or unsafe value is refused before
+    anything is sent: the fingerprint takes safe integers only. The schema bounds a generation, like a credential
+    version, at 999,999,999,999,999, which is below 2^53. A transition past it is refused before commit and never
+    wraps. The restriction revision is a count of records, not a stored counter.
 - **Grant ids in answers [POLICY, 2026-12-12; amends the 008C.3 review's "no grant id"].** A grant id is a record
   reference, not a credential. Authorized callers receive it: the success answer of a role-code redemption, a bootstrap
   redemption, a revocation and a renunciation carries the id of the grant made or ended, and so does each authorized
@@ -679,7 +814,7 @@ ASCII(domain) || 0x00 || for each field, in order: uint32 big-endian (UTF-8 byte
 | request key | `coord/v1/request-key` | the request nonce | the relay |
 | recovery commitment | `coord/v1/recovery-commitment` | the recovery nonce | the client, for the enrollment request; the relay, to check a recovery |
 | code digest | `coord/v1/code` | the whole code text | the relay |
-| request fingerprint | `coord/v1/request-fingerprint` | the action; the principal (a research id, `bootstrap` or `enrollment`); the scope (`identity` or `kind:<kind>`); then, for each parameter in ascending order of name, its name and its typed value | the relay |
+| request fingerprint | `coord/v1/request-fingerprint` | the action; the principal (a research id, `bootstrap`, `enrollment` or `operator`); the scope (`identity` or `kind:<kind>`); then, for each parameter in ascending order of name, its name and its typed value | the relay |
 
 - The domain contains no zero byte and carries the version. A change to the framing or to a digest's fields gets a
   new domain and never reuses an old one. The fields fill the rest of the input, so their number needs no prefix,
@@ -824,6 +959,23 @@ The accepted P8 plan adds rules for the Cloudflare checks (VC-1…VC-3):
 
 Each result goes to `contracts/verification/<gate>.md`, with its date, account type, environment and raw output.
 
+[008D.1] Migration 0004 adds these to P1 and P2:
+- whether wrangler applies a migration file atomically, the `coord_assert` abort under `wrangler d1 migrations apply`,
+  and how a partial application is detected and repaired. Locally, version 4 is recorded last, so a partial
+  application fails closed (`coord_schema_mismatch`). Running it again fails, and the repair is manual. No claim is
+  made for every partial-application case on D1. D1 migration atomicity and a safe repair procedure both remain
+  unverified;
+- `ALTER TABLE ADD COLUMN` with a CHECK on STRICT tables, `DROP VIEW` and `DROP TABLE` in a migration;
+- views with a CTE and UNION read by triggers;
+- partial unique indexes on `coord_events`, and their insert rules before conflict resolution;
+- the rules that refuse a grant or an initialization from a voided code, in every insertion form, and the rollback of
+  the batch that attempts one;
+- per-row trigger visibility within one `INSERT ... SELECT`, which the void count bound relies on;
+- the `changes` reported for a multi-row `INSERT ... SELECT`;
+- foreign keys to `coord_kind_init`;
+- the concurrency of the multi-kind last-steward guards;
+- the void statement's time with full quotas (P5).
+
 ## 16. Other superseded parts of the Consolidation 06 proposal
 
 | Consolidation 06 | Now |
@@ -867,8 +1019,8 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O7 | a role code for a role already held, or for a restricted or suspended redeemer | **Decided (D4):** refused without spending the code (§4.5) | — | — |
 | O8 | who grants the executor role, and the executor endpoints | kind stewards, decided with the executor endpoints | none of the above (the executor endpoints only) | the executor proposal |
 | O9 | which operations a restriction covers, the form of its reason, and its duration | **Decided (D7):** every kind-scoped read and change in the kind (§3.2); a reason code; in force until lifted. Restricting and lifting are 008D | — | — |
-| O10 | the operator's mechanism for suspension and reinstatement, and the separately authorized and reviewed recovery procedure | a runbook reviewed on its own, never `ADMIN_KEY` | CL, PA | before production activation |
-| O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3, §9.4).** Rotation stays OPEN | CL | the rotation proposal (008D) |
+| O10 | the operator's mechanism for suspension and reinstatement, and the separately authorized and reviewed recovery procedure | **Mechanism decided (L7, §9.1):** the `OPERATOR` principal and `COORD_OPERATOR_SECRET`, in place since 008D.1. The runbook is still required: authorization and its record, the checks before acting, when the secret is set and removed, finding a suspension's id, and the compromised-credential limitation (L11) | PA | before production activation |
+| O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3) and for rotation (L8, L9, L13, 2026-12-12; §9.4).** Rotation is built in 008D.3 | — | — |
 | O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | **Decided (D2, D5, §9.5)** | — | — |
 | O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | **Event ids decided (D10, §10).** Visibility, export and retention stay OPEN | PA (export and retention); audit reads need the visibility policy | before any audit read; before production |
 | O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements. Failure throttles stay OPEN for the endpoint stage | PA | the endpoint proposal |
@@ -945,3 +1097,47 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | An authorized roles read is required before the revocation and renunciation endpoints are exposed. Not built | §10.1; relay/README.md |
 | A refused acknowledgement does not establish that an earlier request failed to commit | §10.1 |
 | Exact record targeting carries forward to 008D, 008E and 008F wherever an operation targets a versioned or replaceable record. Not implemented there | §10.1; relay/README.md |
+
+**Decisions on the 008D Phase A review (2026-12-12).**
+
+| Decision | Recorded in |
+|---|---|
+| L1: voids in their own permanent table, one row per code naming the voiding event and its time; the event records the count | §4.5 |
+| L2: a change also voids role and bootstrap codes bound to the affected identity (a restriction: role codes of its kind); operator enrollment codes are never voided | §4.5 |
+| L3: voided codes count towards quotas until cancelled; no automatic release | §4.5 |
+| L4: restrictions are permanent records with immutable ids, replacing 0002's table, which the migration requires empty | §3.2 |
+| L5, strengthened: a new identity starts active at version 1; every status, version and generation change is bound to its exact event; fixtures go through events | §3.2; relay/README.md |
+| L6, revised: a creating change names its expected prior state (generation or restriction revision), checked in its guard and bound into its fingerprint; never a time | §10.1 |
+| L7: the `OPERATOR` principal and `COORD_OPERATOR_SECRET`, for suspension and reinstatement only | §9.1, O10 |
+| L8: rotation recovery by commit-reveal, built in 008D.3; a suspension ends any earlier recovery for good, enrollment's too | §9.4 |
+| L9: kind restrictions do not affect credential operations on a whole identity | §9.4 |
+| L10: a kind already without an effective steward does not block a change elsewhere; nothing restores it | §5 |
+| L11: suspension of a compromised credential is containment only; reinstatement restores that credential | §9.1 |
+| L12: one migration, 0004, for 008D.1 to 008D.3 | relay/README.md |
+| L13: a recovery commitment is used by one event, enrollment or rotation | §9.4 |
+| L14: a rotation voids no codes | §4.5 |
+| L15: a restriction's target exists and is not revoked; no self-restriction | relay/README.md (008D.2) |
+| L16: no authentication exception to acknowledge a revocation or a rotation | §9.4 |
+| L17: restriction and suspension ids returned to authorized callers; the reads that give them before exposure | §10.1 |
+| L18: expired outstanding codes are voided; codes of ended grants stay permanently dead | §4.5 |
+| L19: one constant-time check of a presented secret, for the bootstrap and operator secrets | §9.1 |
+| L20: suspension and permanent revocation end no grant | §9.1 |
+
+**Decisions on the 008D.1 final review (2026-12-12).**
+
+| Decision | Recorded in |
+|---|---|
+| Migration 0004's two further preconditions: every identity active at version 1, and no recovery commitment on two events | relay/README.md |
+| Enrollment's `commitment_reused` refusal, told only to a caller with an eligible code | §9.4 |
+| `state_changed` for a stale lifecycle request: a mismatched expected generation or restriction revision | §10.1 |
+| One identity-wide generation that only rises, and separate kind-scoped restriction revisions | §3.2, §10.1 |
+| The request fields `rev` and `gen` for the 008D.2 operations, each bound into the fingerprint and checked inside the transaction; a committed replay is never refused by its own advance | §10.1 |
+| `coord_voidable` is the one definition of the codes a change voids | §4.5; relay/README.md |
+| `restrictedIn()` lives in `coord-authority.js` | relay/README.md |
+| The event-backed fixture changes in the existing suites | relay/README.md |
+| A recovery commitment is unique across enrollment and rotation | §9.4 |
+| A suspension permanently ends earlier enrollment and rotation recovery; reinstatement never restores it | §9.4 |
+| Suspension and reinstatement keep the credential version | §9.1 |
+| The database refuses a role grant or kind initialization from a voided code, even when the code is never closed; integrity for application SQL, not a boundary against a privileged operator | §4.5 |
+| Required of 008D.3: rotation binds its expected generation, so an unresolved rotation never applies after a suspension and reinstatement | §9.4, §10.1 |
+| Reinstatement restores the ordinary credential, a previously compromised one included, while earlier recovery stays invalid | §9.1 |

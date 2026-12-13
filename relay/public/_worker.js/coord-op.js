@@ -10,6 +10,7 @@ import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
 import { SCHEMA_EXACT } from './coord.js';
 import { requestFingerprint, requestKey } from './coord-codes.js';
 import { newId } from './coord-ids.js';
+import { restrictedIn } from './coord-authority.js';
 import { actorRefusal, isActorCheck } from './research-auth.js';
 
 // For effects: `FROM ${CURRENT}` reads this attempt's event as ev, and no row when the guard refused. Reading the
@@ -17,24 +18,32 @@ import { actorRefusal, isActorCheck } from './research-auth.js';
 export const CURRENT = 'coord_events AS ev WHERE ev.key = @key AND ev.attempt = @attempt';
 const MINE = 'EXISTS (SELECT 1 FROM coord_events WHERE key = @key AND attempt = @attempt)';
 
-// The principals besides a research credential (an actorCheck()). The caller has verified the bootstrap secret, or
-// refused any Authorization header for an enrollment, before calling.
+// The principals besides a research credential (an actorCheck()). Before calling, the caller has verified the
+// bootstrap secret (BOOTSTRAP) or the operator's secret (OPERATOR) with presentedRefusal() (coord-keys.js), or refused
+// any Authorization header for an enrollment (ENROLLMENT).
 export const BOOTSTRAP = Object.freeze({ principal: 'bootstrap' });
 export const ENROLLMENT = Object.freeze({ principal: 'enrollment' });
+export const OPERATOR = Object.freeze({ principal: 'operator' });
 
-// The actions of the two principals without a research credential, and theirs alone (COORD §6, §8.2; D2, D6): the
-// bootstrap secret issues and cancels operator codes and nothing else, and an enrollment only enrolls. A credential
-// runs any other registered action; its operation adds the role authority (§3.4 step 3). Migration 0003's triggers
-// read an event's actor as authenticated, so this keeps a change without a credential from acting as its subject.
+// The actions of the principals without a research credential, and theirs alone (COORD §6, §7, §8.2, §9.1; D2, D6;
+// 008D L7): the bootstrap secret issues and cancels operator codes and nothing else; an enrollment only enrolls; the
+// operator's secret only suspends and reinstates, at identity scope, and holds no role, code, credential or read. A
+// credential runs any other registered action; its operation adds the role authority (§3.4 step 3). The database's
+// rules read an event's actor as authenticated, so this keeps a change without a credential from acting as its
+// subject. Migration 0004 also refuses the actor 'operator' on any other action, and any other actor on these two.
 const OWN_ACTIONS = Object.freeze({ bootstrap: Object.freeze(['bootstrap_issue', 'bootstrap_cancel']),
-  enrollment: Object.freeze(['enroll']) });
-const NOT_FOR_CREDENTIALS = Object.freeze([...OWN_ACTIONS.bootstrap, ...OWN_ACTIONS.enrollment]);
+  enrollment: Object.freeze(['enroll']), operator: Object.freeze(['suspend', 'reinstate']) });
+const NOT_FOR_CREDENTIALS = Object.freeze(Object.values(OWN_ACTIONS).flat());
 
 const MAX_STATEMENTS = 16; // coord-store.js
 const RESERVED = /^(key|attempt|event_id|fingerprint|action|scope_kind|actor_\w*)$/;
 const ERROR = /^[a-z][a-z0-9_]{0,63}$/;
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
-const EVENT_FIELDS = ['subject', 'kind', 'role', 'code_id', 'grant_id', 'commitment'];
+// The event's columns an operation fills (migrations 0003 and 0004). The runner fills the others.
+const EVENT_FIELDS = Object.freeze(['subject', 'kind', 'role', 'code_id', 'grant_id', 'commitment', 'restriction_id',
+  'suspension_id', 'gen', 'tv', 'voided']);
+// Those the runner reports back on the event, as stored: every field but the commitment, which no answer needs.
+const REPORTED = Object.freeze(EVENT_FIELDS.filter((f) => f !== 'commitment'));
 // The target of an effect's INSERT, UPDATE or DELETE: never the events or the assertion view.
 const WRITES_GUARDS = new RegExp('^\\s*(INSERT\\s+(OR\\s+\\w+\\s+)?INTO|UPDATE(\\s+OR\\s+\\w+)?'
   + '|DELETE\\s+FROM|REPLACE\\s+INTO)\\s+coord_(events|assert)\\b', 'i');
@@ -69,7 +78,12 @@ function principalOf(by, scope, event) {
     return { name: 'enrollment', kind: scopeKind(scope), actor: `(${event.subject})`, check: null,
       may: (action) => OWN_ACTIONS.enrollment.includes(action) };
   }
-  throw new TypeError('a principal: actorCheck(), BOOTSTRAP or ENROLLMENT');
+  if (by === OPERATOR) {
+    if (scopeKind(scope) !== null) throw new TypeError('the operator acts on a whole identity only');
+    return { name: 'operator', kind: null, actor: "'operator'", check: null,
+      may: (action) => OWN_ACTIONS.operator.includes(action) };
+  }
+  throw new TypeError('a principal: actorCheck(), BOOTSTRAP, ENROLLMENT or OPERATOR');
 }
 
 // The values a statement names, from all the change's values.
@@ -131,8 +145,8 @@ export function answered(internal, fields = {}) {
 }
 
 const badDiagnosis = () => new CommittedViolation('bad_diagnosis');
-const eventOf = (d) => Object.freeze({ id: d.ev_id, at: d.ev_at, actor: d.ev_actor, subject: d.ev_subject,
-  kind: d.ev_kind, role: d.ev_role, code_id: d.ev_code_id, grant_id: d.ev_grant_id });
+const eventOf = (d) => Object.freeze({ id: d.ev_id, at: d.ev_at, actor: d.ev_actor,
+  ...Object.fromEntries(REPORTED.map((f) => [f, d[`ev_${f}`]])) });
 
 // The outcome from the guard's row count and the diagnosis. The guard decided; the diagnosis must agree with it.
 function explain({ applied, results }, checks, who) {
@@ -172,19 +186,17 @@ function statementsOf(s, who, checks) {
   // A kind-scoped change records its scope's kind; an identity-scoped one, what the operation gives.
   const sources = { ...s.event, ...(who.kind ? { kind: '@scope_kind' } : {}) };
   const columns = EVENT_FIELDS.map((f) => (sources[f] ? `(${sources[f]})` : 'NULL')).join(', ');
-  const guard = 'INSERT INTO coord_events (id, key, fingerprint, attempt, at, actor, action, subject, kind, role, '
-    + 'code_id, grant_id, commitment) SELECT @event_id, @key, @fingerprint, @attempt, clock.now, '
-    + `${who.actor}, @action, ${columns} FROM (SELECT unixepoch() AS now) AS clock ${joins} `
+  const guard = 'INSERT INTO coord_events (id, key, fingerprint, attempt, at, actor, action, '
+    + `${EVENT_FIELDS.join(', ')}) SELECT @event_id, @key, @fingerprint, @attempt, clock.now, ${who.actor}, @action, `
+    + `${columns} FROM (SELECT unixepoch() AS now) AS clock ${joins} `
     + `WHERE ${checks.map((c) => `(${c.sql})`).join(' AND ')}`;
   // The diagnosis reads the clock the guard used when it applied, so a time check cannot flip between the two.
   const actorColumns = who.check ? ', actor_row.tv AS actor_tv, actor_row.status AS actor_status, '
-    + `${who.kind ? 'EXISTS (SELECT 1 FROM coord_restrictions WHERE rid = @actor_rid AND kind = @actor_kind)' : '0'}`
-    + ' AS actor_restricted' : '';
+    + `${who.kind ? restrictedIn('@actor_rid', '@actor_kind') : '0'} AS actor_restricted` : '';
   const diagnosis = `SELECT ${checks.map((c, i) => `coalesce((${c.sql}), 0) AS c${i}`).join(', ')}, `
     + 'prior.id AS ev_id, prior.attempt IS @attempt AS ev_mine, '
     + '(prior.fingerprint IS @fingerprint AND prior.action IS @action) AS ev_same, prior.at AS ev_at, '
-    + 'prior.actor AS ev_actor, prior.subject AS ev_subject, prior.kind AS ev_kind, prior.role AS ev_role, '
-    + `prior.code_id AS ev_code_id, prior.grant_id AS ev_grant_id${actorColumns} `
+    + `prior.actor AS ev_actor, ${REPORTED.map((f) => `prior.${f} AS ev_${f}`).join(', ')}${actorColumns} `
     + 'FROM (SELECT coalesce((SELECT at FROM coord_events WHERE key = @key AND attempt = @attempt), unixepoch()) '
     + 'AS now) AS clock LEFT JOIN coord_events AS prior ON prior.key = @key'
     + (who.check ? ' LEFT JOIN coord_identities AS actor_row ON actor_row.rid = @actor_rid' : '')
@@ -198,16 +210,20 @@ function statementsOf(s, who, checks) {
 
 // Runs one protected change on the COORD_DB binding. spec:
 //   action   a registered action (coord_actions)
-//   by       actorCheck(credential, scope), BOOTSTRAP or ENROLLMENT; scope ({scope: 'identity'} or {scope: 'kind',
-//            kind}) for BOOTSTRAP and ENROLLMENT only, since a credential's check carries its own. BOOTSTRAP runs
-//            bootstrap_issue and bootstrap_cancel only, ENROLLMENT enroll only, and a credential none of the three
-//   nonce    the request nonce (parseNonce); params: the request's parameters for its fingerprint (secrets as digests)
+//   by       actorCheck(credential, scope), BOOTSTRAP, ENROLLMENT or OPERATOR; scope ({scope: 'identity'} or
+//            {scope: 'kind', kind}) for the other three only, since a credential's check carries its own, and identity
+//            only for OPERATOR. BOOTSTRAP runs bootstrap_issue and bootstrap_cancel only, ENROLLMENT enroll only,
+//            OPERATOR suspend and reinstate only, and a credential none of those five
+//   nonce    the request nonce (parseNonce); params: the request's parameters for its fingerprint (secrets as digests),
+//            including the prior state a lifecycle change expects (coord-authority.js)
 //   values   the change's own bound values; from: LEFT JOINs, each matching at most one row
-//   event    SQL for the event's subject, role, code_id, grant_id and commitment, and its kind when identity-scoped
+//   event    SQL for the event's subject, role, code_id, grant_id, commitment, restriction_id, suspension_id, gen, tv
+//            and voided, and its kind when identity-scoped
 //   checks   [{error, sql, replay?}] in precedence order; replay: also required to answer a replay
 //   effects  [{sql, rows}]: sql reads FROM ${CURRENT}; rows: the exact count when applied (a number or SQL)
 //   post     SQL conditions that must hold after the effects when the change applied
-// Returns {ok: true, outcome: 'applied' | 'replayed', event}, or {ok: false, outcome} with outcome 'refused' (error:
+// Returns {ok: true, outcome: 'applied' | 'replayed', event} (event: its id, at, actor and every field above but the
+// commitment, as stored), or {ok: false, outcome} with outcome 'refused' (error:
 // nothing changed), 'unavailable' (nothing was sent), 'unknown' (the store failed; the change may have committed:
 // send the identical request again, never a new nonce) or 'inconsistent' (violation: the batch committed and broke
 // an invariant; it is not retried). A defective spec or statement throws before anything is sent.

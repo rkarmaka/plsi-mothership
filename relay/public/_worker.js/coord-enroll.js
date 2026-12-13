@@ -17,11 +17,13 @@ import { CURRENT, ENROLLMENT, answered, protectedChange } from './coord-op.js';
 import { codeDigest, parseCode, parseNonce, recoveryCommitment } from './coord-codes.js';
 import { isId, newId } from './coord-ids.js';
 import { grantEffective, kindInitialized } from './coord-authority.js';
+import { notVoided } from './coord-voids.js';
 import { credentialMinter } from './research-auth.js';
 
 const HANDLE = /^[a-z0-9_-]{3,32}$/; // COORD §3.1; migrations/0002
 const DIGEST = /^[0-9a-f]{64}$/;
-const VERSION = 1; // an enrolled identity's first and only credential version until rotation (008D)
+const VERSION = 1; // an enrolled identity's first credential version (migration 0004 requires it)
+const GENERATION = 0; // and its first lifecycle generation: never suspended or revoked (migration 0004)
 
 const refusal = (error) => answered({ ok: false, outcome: 'refused', error });
 const unavailable = () => answered({ ok: false, outcome: 'unavailable' });
@@ -37,10 +39,11 @@ function credentialPresent(headers) {
 const ISSUER_ELIGIBLE = `CASE WHEN c.issuer_grant IS NULL THEN NOT ${kindInitialized('c.kind')} `
   + `ELSE ${grantEffective('c.issuer_grant', 'steward')} END`;
 
-// The code redeems: an outstanding enrollment code before its expiry, from an issuer still eligible. Every failure is
-// one refusal, code_invalid, so a caller without a valid code learns nothing about any code record or identity.
+// The code redeems: an outstanding enrollment code before its expiry, never voided (coord-voids.js), from an issuer
+// still eligible. Every failure is one refusal, code_invalid, so a caller without a valid code learns nothing about any
+// code record or identity.
 const CODE_LIVE = "c.id IS NOT NULL AND c.state = 'outstanding' AND c.expires_at > clock.now AND "
-  + ISSUER_ELIGIBLE;
+  + `${notVoided('c.id')} AND ${ISSUER_ELIGIBLE}`;
 
 // The identity first, then the code's closing, the order migration 0003's rules require. Each copies the event.
 const EFFECTS = Object.freeze([
@@ -67,8 +70,9 @@ const POST = Object.freeze([
 // Enrolls a new research identity. headers: the request's Headers. input: {code, handle, commitment, nonce}:
 // commitment is recoveryCommitment(recovery nonce), 64 lowercase hex digits, and the recovery nonce is never the
 // request nonce. Refusals, in order: credential_not_allowed (any Authorization header; nothing else is read),
-// bad_request, code_invalid (malformed, of another type, unknown, closed, expired, or its issuer no longer eligible),
-// coord_not_configured (no usable research secret), handle_taken, id_collision; and the runner's
+// bad_request, code_invalid (malformed, of another type, unknown, closed, expired, void, or its issuer no longer
+// eligible), coord_not_configured (no usable research secret), handle_taken, commitment_reused (the commitment is
+// already on an event: one recovery nonce opens at most one recovery, migration 0004), id_collision; and the runner's
 // coord_schema_mismatch and request_reused. A handle is checked only for a valid code. Returns {internal, external}
 // (coord-op.js answered()); external: {ok, replay: false, rid, handle, credential} when this request created the
 // identity, {ok, replay: true} when the identical request committed earlier, else {ok: false, error}.
@@ -103,6 +107,9 @@ export async function enroll(binding, env, headers, input) {
     checks: [
       { error: 'code_invalid', sql: CODE_LIVE },
       { error: 'handle_taken', sql: 'NOT EXISTS (SELECT 1 FROM coord_identities WHERE handle = @handle)' },
+      // Another event's: the diagnosis reads this check again after the guard wrote this attempt's own event.
+      { error: 'commitment_reused', sql: 'NOT EXISTS (SELECT 1 FROM coord_events WHERE commitment = @commitment '
+        + 'AND attempt IS NOT @attempt)' },
       { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_identities WHERE rid = @new_rid)' },
     ],
     effects: EFFECTS, post: POST,
@@ -118,15 +125,17 @@ export async function enroll(binding, env, headers, input) {
 }
 
 // The one read of recovery, on the service clock: the presented code, redeemed by an enrollment event carrying the
-// commitment of the revealed nonce, whose identity has the handle, was created by that event, is still at version 1
-// and active, and whose code's issuer is still eligible; at or after the commit and strictly before 900 seconds after
-// it (at <= now < at + 900). A clock that reads earlier than the committed event is refused rather than taken as
+// commitment of the revealed nonce, whose identity has the handle, was created by that event, is still at version 1,
+// generation 0 and active, and whose code's issuer is still eligible; at or after the commit and strictly before 900
+// seconds after it (at <= now < at + 900). Generation 0 means the identity was never suspended: a suspension ends
+// recovery for good, even after a reinstatement inside the window, and the generation tells the two apart without
+// comparing times (008D). A clock that reads earlier than the committed event is refused rather than taken as
 // inside the window; a read stores nothing, so it cannot notice a clock that went back to a time inside the window.
 // The research id is read only when every condition holds. A kind restriction does not apply: enrollment and its
 // credential concern the whole identity (D7).
 const RECOVERY = `SELECT ${SCHEMA_EXACT} AS schema_ok, CASE WHEN ev.id IS NOT NULL AND ev.actor = ev.subject `
   + 'AND ev.commitment = @commitment AND ev.at <= clock.now AND clock.now < ev.at + @window '
-  + `AND i.handle = @handle AND i.tv = ${VERSION} `
+  + `AND i.handle = @handle AND i.tv = ${VERSION} AND i.gen = ${GENERATION} `
   + `AND i.status = 'active' AND i.created_at = ev.at AND ${ISSUER_ELIGIBLE} THEN ev.subject END AS rid `
   + 'FROM (SELECT unixepoch() AS now) AS clock '
   + "LEFT JOIN coord_codes AS c ON c.digest = @digest AND c.type = 'enrollment' AND c.state = 'redeemed' "

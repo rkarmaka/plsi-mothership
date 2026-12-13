@@ -4,8 +4,8 @@
 // imported (RZ). Kinds kind_a
 // and kind_b are synthetic, registered by these tests only; secrets, ids and handles are synthetic. Every world starts
 // with kind_a initialized through the operations, its first steward A; every grant is made and ended through the
-// operations. Raw SQL only sets identity status, restrictions, credential versions and the schema version, as 008D and
-// operators would, and adds plain identities.
+// operations. Identity status, restrictions and credential versions go through their events (coord-states.js,
+// migration 0004); raw SQL only sets the schema version and adds plain identities.
 // Evidence: node:sqlite and Node's WebCrypto, one call at a time. Nothing here ran on D1 or workerd, and no test shows
 // behaviour under concurrent batches: competing requests are interleaved sequentially.
 import { test } from 'node:test';
@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MIGRATIONS, fakeD1 } from './d1.js';
+import * as states from './coord-states.js';
 import { COORD } from '../public/_worker.js/config.js';
 import { codeDigest, parseCode } from '../public/_worker.js/coord-codes.js';
 import { isId } from '../public/_worker.js/coord-ids.js';
@@ -33,6 +34,8 @@ const nonce = () => randomBytes(16).toString('hex');
 const KIND_A = 'kind_a';
 const KIND_B = 'kind_b';
 const refused = (error) => ({ ok: false, error });
+// The lifecycle fields every event reports (migration 0004): none for the 008C actions.
+const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null });
 
 const b64 = (s) => Buffer.from(s).toString('base64url');
 const mac = (msg) => createHmac('sha256', Buffer.from(RS, 'hex')).update(msg).digest('base64url');
@@ -155,7 +158,7 @@ test('RI1 an effective steward issues steward and reviewer codes bound to one id
       type: 'role', kind: KIND_A, role, rid: target, issuer_grant: d1.grantA, issue_event: ev.id, issued_at: T0 + 5,
       expires_at: T0 + 5 + COORD.ttl.role, state: 'outstanding', closed_at: null, close_event: null });
     assert.deepEqual({ ...ev, id: null }, { id: null, at: T0 + 5, actor: A, subject: target, kind: KIND_A, role,
-      code_id: x.code_id, grant_id: d1.grantA });
+      code_id: x.code_id, grant_id: d1.grantA, ...NO_LIFECYCLE });
     assert.equal(get(d1, 'SELECT action FROM coord_events WHERE id = ?1', ev.id).action, 'code_issue');
   }
   assert.equal(COORD.ttl.role, 72 * 3600);
@@ -182,13 +185,15 @@ test('RI2 issuance refusals change nothing: authority, kind, self, target, role 
   ];
   for (const [run, error] of cases) await unchanged(d1, run, refused(error), undefined, error);
   // The target's status and its restriction in this kind; a restriction in another kind only does not matter.
-  exec(d1, `UPDATE coord_identities SET status = 'suspended' WHERE rid = '${C}'`);
+  states.suspend(d1, C);
   await unchanged(d1, () => issue(d1, A, { rid: C }), refused('target_ineligible'));
-  exec(d1, `UPDATE coord_identities SET status = 'revoked' WHERE rid = '${C}'`);
+  states.reinstate(d1, C);
+  states.revoke(d1, C);
   await unchanged(d1, () => issue(d1, A, { rid: C, role: 'steward' }), refused('target_ineligible'));
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${E}', 'kind_a', 'test_reason', 0)`);
+  states.restrict(d1, E, KIND_A);
   await unchanged(d1, () => issue(d1, A, { rid: E }), refused('target_ineligible'));
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${D}', 'kind_b', 'test_reason', 0)`);
+  // D is kind_b's only steward: a restriction the operation would refuse, built by the fixture.
+  states.restrict(d1, D, KIND_B);
   assert.equal((await issue(d1, A, { rid: D })).internal.outcome, 'applied');
   assert.equal((await issue(d1, A, { rid: B, role: 'steward' })).internal.outcome, 'applied'); // another role than B holds
   // Before any store call: the request's form, then the role. No executor code (O8).
@@ -268,14 +273,14 @@ test('RI5 the identical issuance again returns the code id, never the code, whil
   await unchanged(d1, async () => revokeRole(d1, await cred(A), { kind: KIND_A, rid: B, role: 'reviewer', grant_id: NO_GRANT, nonce: n }),
     refused('request_reused'));
   // A historical event grants nothing now: the issuer's current standing, steward authority and credential version.
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0)`);
+  states.restrict(d1, A, KIND_A);
   await unchanged(d1, () => ask(), refused('identity_restricted'));
-  exec(d1, 'DELETE FROM coord_restrictions');
+  states.lift(d1, A, KIND_A);
   assert.equal((await revoke(d1, C, { rid: A, role: 'steward' })).internal.outcome, 'applied');
   await unchanged(d1, () => ask(), refused('not_steward'));
   await appoint(d1, C, A, 'steward'); // a steward again, through a new grant: it may cancel the code (D5)
   assert.deepEqual((await ask()).external, again.external);
-  exec(d1, `UPDATE coord_identities SET tv = 2 WHERE rid = '${A}'`);
+  states.rotate(d1, A);
   await unchanged(d1, () => ask(A, 1), refused('credential_outdated'));
   assert.deepEqual((await ask(A, 2)).external, again.external);
 });
@@ -337,7 +342,7 @@ test('RR1 the bound identity redeems: one event, its grant of the code\'s role, 
   assert.deepEqual(out.external, { ok: true, replay: false, kind: KIND_A, role: 'steward', grant_id: liveGrant(d1, B, 'steward') });
   const ev = out.internal.event;
   assert.deepEqual({ ...ev, id: null, grant_id: null }, { id: null, at: T0 + 60, actor: B, subject: B, kind: KIND_A, role: 'steward',
-    code_id: code.code_id, grant_id: null });
+    code_id: code.code_id, grant_id: null, ...NO_LIFECYCLE });
   assert.ok(isId('g', ev.grant_id));
   assert.equal(get(d1, 'SELECT action FROM coord_events WHERE id = ?1', ev.id).action, 'role_grant');
   assert.deepEqual(get(d1, 'SELECT * FROM coord_roles WHERE id = ?1', ev.grant_id), { id: ev.grant_id, rid: B, role: 'steward',
@@ -383,7 +388,7 @@ test('RR2 a refused redemption changes nothing and leaves the code outstanding: 
   assert.equal((await redeem(d1, B, forB.code)).internal.outcome, 'applied');
   await unchanged(d1, () => redeem(d1, B, forB.code), refused('code_invalid'));
   // The exact schema, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (4)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (5)');
   await unchanged(d1, () => redeem(d1, B, elsewhere.code, { kind: KIND_B }), refused('coord_schema_mismatch'));
 });
 
@@ -408,12 +413,14 @@ test('RR4 a code redeems only while its issuing grant is effective; an ended gra
   await appoint(d1, A, C, 'steward');
   const byC = (await issue(d1, C, { rid: B })).external;
   const byC2 = (await issue(d1, C, { rid: E, role: 'steward' })).external;
-  // The issuer restricted in the kind, then suspended: not effective, so the code is invalid and stays outstanding.
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${C}', 'kind_a', 'test_reason', 0)`);
+  // The issuer restricted in the kind, then suspended: not effective, so the code is invalid and stays outstanding. The
+  // restriction also voided both codes for good (0004; IR6 shows they never redeem again).
+  states.restrict(d1, C, KIND_A);
   await unchanged(d1, () => redeem(d1, B, byC.code), refused('code_invalid'));
-  exec(d1, `DELETE FROM coord_restrictions; UPDATE coord_identities SET status = 'suspended' WHERE rid = '${C}'`);
+  states.lift(d1, C, KIND_A);
+  states.suspend(d1, C);
   await unchanged(d1, () => redeem(d1, E, byC2.code), refused('code_invalid'));
-  exec(d1, `UPDATE coord_identities SET status = 'active' WHERE rid = '${C}'`);
+  states.reinstate(d1, C);
   // The issuing grant revoked; the issuer appointed again with a new grant: its old codes stay dead.
   const oldGrant = liveGrant(d1, C, 'steward');
   assert.equal((await revoke(d1, A, { rid: C, role: 'steward' })).internal.outcome, 'applied');
@@ -488,9 +495,10 @@ test('RR6 the identical redemption is answered from its event while the redeemer
   assert.equal(after.internal.outcome, 'replayed');
   assert.equal(after.external.grant_id, granted); // the grant it made, ended since
   assert.equal(liveGrant(d1, B, 'reviewer'), null);
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${B}', 'kind_a', 'test_reason', 0)`);
+  states.restrict(d1, B, KIND_A);
   await unchanged(d1, () => ask(), refused('identity_restricted'));
-  exec(d1, `DELETE FROM coord_restrictions; UPDATE coord_identities SET tv = 2 WHERE rid = '${B}'`);
+  states.lift(d1, B, KIND_A);
+  states.rotate(d1, B);
   await unchanged(d1, () => ask(B, 1), refused('credential_outdated'));
   assert.equal((await ask(B, 2)).internal.outcome, 'replayed');
   assert.equal(count(d1, 'coord_roles', `rid = '${B}'`), 1);
@@ -511,7 +519,7 @@ test('RV1 an effective steward revokes another identity\'s role: one event, exac
   assert.deepEqual(out.external, { ok: true, replay: false, kind: KIND_A, rid: B, role: 'reviewer', grant_id: gB });
   const ev = out.internal.event;
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0 + 30, actor: A, subject: B, kind: KIND_A, role: 'reviewer', code_id: null,
-    grant_id: gB });
+    grant_id: gB, ...NO_LIFECYCLE });
   assert.equal(get(d1, 'SELECT action FROM coord_events WHERE id = ?1', ev.id).action, 'role_revoke');
   assert.deepEqual(get(d1, 'SELECT rid, role, kind, ended_at, end_event FROM coord_roles WHERE id = ?1', gB),
     { rid: B, role: 'reviewer', kind: KIND_A, ended_at: T0 + 30, end_event: ev.id });
@@ -562,15 +570,15 @@ test('RV3 removing an ineffective steward leaves the effective ones; an effectiv
   await appoint(d1, A, E, 'steward');
   // C suspended and E restricted here: stored live steward grants that do not count. A, the only effective steward,
   // removes both; the kind keeps A.
-  exec(d1, `UPDATE coord_identities SET status = 'suspended' WHERE rid = '${C}';
-    INSERT INTO coord_restrictions VALUES ('${E}', 'kind_a', 'test_reason', 0)`);
+  states.suspend(d1, C);
+  states.restrict(d1, E, KIND_A);
   assert.deepEqual(effective(d1), ['alice:steward']);
   assert.equal(count(d1, 'coord_roles', "role = 'steward' AND ended_at IS NULL"), 3);
   for (const r of [C, E]) assert.equal((await revoke(d1, A, { rid: r, role: 'steward' })).internal.outcome, 'applied');
   assert.deepEqual(effective(d1), ['alice:steward']);
   // A permanently revoked identity's grant is revoked like any other.
   await appoint(d1, A, D, 'steward');
-  exec(d1, `UPDATE coord_identities SET status = 'revoked' WHERE rid = '${D}'`);
+  states.revoke(d1, D);
   assert.equal((await revoke(d1, A, { rid: D, role: 'steward' })).internal.outcome, 'applied');
   // An effective steward removed by another: B joins, A removes B, and A stays. A, now the last, can end its own grant
   // by neither operation.
@@ -613,7 +621,7 @@ test('RV4 the identical revocation is answered from its event while the revoker 
   await unchanged(d1, () => ask(), refused('not_steward'));
   await appoint(d1, C, A, 'steward');
   assert.equal((await ask()).internal.outcome, 'replayed');
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0)`);
+  states.restrict(d1, A, KIND_A);
   await unchanged(d1, () => ask(), refused('identity_restricted'));
 });
 
@@ -627,7 +635,7 @@ test('RN1 a holder renounces its own role: one event, exactly its grant ended; a
   assert.deepEqual(out.external, { ok: true, replay: false, kind: KIND_A, role: 'reviewer', grant_id: gB });
   const ev = out.internal.event;
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0 + 40, actor: B, subject: B, kind: KIND_A, role: 'reviewer', code_id: null,
-    grant_id: gB });
+    grant_id: gB, ...NO_LIFECYCLE });
   assert.equal(get(d1, 'SELECT action FROM coord_events WHERE id = ?1', ev.id).action, 'role_renounce');
   assert.deepEqual(get(d1, 'SELECT ended_at, end_event FROM coord_roles WHERE id = ?1', gB), { ended_at: T0 + 40, end_event: ev.id });
   await initialize(d1, KIND_B, D);
@@ -659,22 +667,25 @@ test('RN2 the last effective steward never renounces: suspended, restricted and 
   await appoint(d1, A, C, 'steward');
   await appoint(d1, A, E, 'steward');
   await appoint(d1, A, D, 'steward');
-  exec(d1, `UPDATE coord_identities SET status = 'suspended' WHERE rid = '${C}';
-    UPDATE coord_identities SET status = 'revoked' WHERE rid = '${D}';
-    INSERT INTO coord_restrictions VALUES ('${E}', 'kind_a', 'test_reason', 0)`);
+  states.suspend(d1, C);
+  states.revoke(d1, D);
+  states.restrict(d1, E, KIND_A);
   assert.equal(count(d1, 'coord_roles', "role = 'steward' AND ended_at IS NULL"), 4); // four stored, one effective
   await unchanged(d1, () => renounce(d1, A, { role: 'steward' }), refused('last_steward'));
   // Ineffective stewards cannot renounce either: their standing is refused first, and their grants stay live.
   await unchanged(d1, () => renounce(d1, C, { role: 'steward' }), refused('identity_suspended'));
   await unchanged(d1, () => renounce(d1, E, { role: 'steward' }), refused('identity_restricted'));
-  // E restricted in another kind only counts again: A may renounce, and E is then the last.
-  exec(d1, `DELETE FROM coord_restrictions; INSERT INTO coord_restrictions VALUES ('${E}', 'kind_b', 'test_reason', 0)`);
+  // E restricted in another kind only counts again: A may renounce, and E is then the last. (A restriction needs an
+  // initialized kind (0004): B initializes kind_b. E restricted there by the fixture, as a steward of kind_b would.)
+  await initialize(d1, KIND_B, B);
+  states.lift(d1, E, KIND_A);
+  states.restrict(d1, E, KIND_B);
   assert.equal((await renounce(d1, A, { role: 'steward' })).internal.outcome, 'applied');
   assert.deepEqual(effective(d1), ['erin:steward']);
   await unchanged(d1, () => renounce(d1, E, { role: 'steward' }), refused('last_steward'));
   // A reviewer renounces whatever the stewards' state: the guard concerns the steward role only.
   await appoint(d1, E, B);
-  exec(d1, `UPDATE coord_identities SET status = 'suspended' WHERE rid = '${E}'`);
+  states.suspend(d1, E); // E is the kind's last effective steward: a suspension the operation would refuse (§5)
   assert.deepEqual(effective(d1), ['bob:reviewer']);
   assert.equal((await renounce(d1, B)).internal.outcome, 'applied');
 });
@@ -707,23 +718,23 @@ test('RN3 a renunciation is acknowledged without the role it ended; it restores 
     await unchanged(d1, () => ask(by, 1, input), refused('request_reused'), undefined, JSON.stringify(input));
   }
   // A historical event grants nothing: the holder's current credential, status and standing in the kind.
-  for (const [sql, error, tv] of [[`INSERT INTO coord_restrictions VALUES ('${B}', 'kind_a', 'test_reason', 0)`, 'identity_restricted', 1],
-    [`DELETE FROM coord_restrictions; UPDATE coord_identities SET status = 'suspended' WHERE rid = '${B}'`, 'identity_suspended', 1],
-    [`UPDATE coord_identities SET status = 'active', tv = 2 WHERE rid = '${B}'`, 'credential_outdated', 1]]) {
-    exec(d1, sql);
+  for (const [change, error, tv] of [[() => states.restrict(d1, B, KIND_A), 'identity_restricted', 1],
+    [() => { states.lift(d1, B, KIND_A); states.suspend(d1, B); }, 'identity_suspended', 1],
+    [() => { states.reinstate(d1, B); states.rotate(d1, B); }, 'credential_outdated', 1]]) {
+    change();
     await unchanged(d1, () => ask(B, tv), refused(error));
   }
   assert.equal((await ask(B, 2)).internal.outcome, 'replayed');
   // A steward's renunciation: the last-steward guard decides whether it applies, never whether it is acknowledged. It
-  // is acknowledged while A is the kind's last steward, and still when the operator has since suspended A (§7, outside
-  // the guard), leaving the kind with no effective steward at all.
+  // is acknowledged while A is the kind's last steward, and still once A is suspended, leaving the kind with no
+  // effective steward at all: a state the suspension operation would refuse (§5), built by the fixture.
   const m = nonce();
   const stewardAsk = async () => renounceRole(d1, await cred(C), { kind: KIND_A, role: 'steward', grant_id: gC, nonce: m });
   assert.equal((await stewardAsk()).internal.outcome, 'applied');
   await unchanged(d1, () => renounce(d1, A, { role: 'steward' }), refused('last_steward'));
   assert.equal((await stewardAsk()).internal.outcome, 'replayed');
   assert.deepEqual(effective(d1), ['alice:steward', 'bob:reviewer']);
-  exec(d1, `UPDATE coord_identities SET status = 'suspended' WHERE rid = '${A}'`);
+  states.suspend(d1, A);
   const acknowledged = await stewardAsk();
   assert.equal(acknowledged.internal.outcome, 'replayed');
   assert.equal(acknowledged.external.grant_id, gC);
@@ -750,26 +761,27 @@ test('RA1 every operation checks the caller\'s credential version, status and re
     async () => renounceRole(d1, await cred(A, tv), { kind: KIND_A, role: 'steward', grant_id: d1.grantA, nonce: nonce() }),
   ];
   const d1 = await setup();
-  const both = `rid IN ('${A}', '${E}')`;
-  for (const [sql, tv, error] of [[`UPDATE coord_identities SET tv = 2 WHERE ${both}`, 1, 'credential_outdated'],
-    [`INSERT INTO coord_restrictions VALUES ('${A}', 'kind_a', 'test_reason', 0), ('${E}', 'kind_a', 'test_reason', 0)`, 2,
-      'identity_restricted'],
-    [`DELETE FROM coord_restrictions; UPDATE coord_identities SET status = 'suspended' WHERE ${both}`, 2, 'identity_suspended'],
-    ['', 3, 'unauthorized'], // a version above the stored one
-    [`UPDATE coord_identities SET status = 'revoked' WHERE ${both}`, 2, 'identity_revoked']]) {
-    if (sql) exec(d1, sql);
+  const both = (write) => () => { for (const r of [A, E]) write(r); };
+  for (const [change, tv, error] of [[both((r) => states.rotate(d1, r)), 1, 'credential_outdated'],
+    [both((r) => states.restrict(d1, r, KIND_A)), 2, 'identity_restricted'],
+    [both((r) => { states.lift(d1, r, KIND_A); states.suspend(d1, r); }), 2, 'identity_suspended'],
+    [null, 3, 'unauthorized'], // a version above the stored one
+    [both((r) => { states.reinstate(d1, r); states.revoke(d1, r); }), 2, 'identity_revoked']]) {
+    if (change) change();
     for (const [i, op] of ops(d1, tv).entries()) await unchanged(d1, op, refused(error), undefined, `${error} ${i}`);
   }
-  // A restriction in another kind does not apply: each operation runs.
+  // A restriction in another kind does not apply: each operation runs. (A restriction needs an initialized kind: D
+  // initializes kind_b.)
   const w = await setup();
-  exec(w, `INSERT INTO coord_restrictions VALUES ('${A}', 'kind_b', 'test_reason', 0), ('${E}', 'kind_b', 'test_reason', 0)`);
+  await initialize(w, KIND_B, D);
+  for (const r of [A, E]) states.restrict(w, r, KIND_B);
   for (const op of ops(w, 1)) {
     const out = await op();
     assert.equal(out.internal.outcome, 'applied', JSON.stringify(out.external));
   }
   // The exact schema comes first.
   const s = await setup();
-  exec(s, 'INSERT INTO coord_schema (version) VALUES (4)');
+  exec(s, 'INSERT INTO coord_schema (version) VALUES (5)');
   for (const op of ops(s, 1)) await unchanged(s, op, refused('coord_schema_mismatch'));
 });
 
@@ -802,19 +814,17 @@ test('RA2 every replay needs the caller\'s current standing, and stewardship whe
       + 'FROM coord_roles WHERE id = ?1', gB, gD), { b: 1, d: 1 });
   };
   committed();
-  const callers = `rid IN ('${A}', '${E}', '${D}')`;
-  const standing = (sql, tv, error) => async () => {
-    exec(d1, sql);
+  const callers = (write) => () => { for (const r of [A, E, D]) write(r); };
+  const standing = (change, tv, error) => async () => {
+    change();
     for (const [i, [, n, op]] of ops.entries()) await unchanged(d1, () => op(tv, n), refused(error), undefined, `${error} ${i}`);
     committed(); // a refused acknowledgement leaves the earlier change in place
   };
-  // Each standing the runner checks, for every caller at once, set as 008D or the operator would. Permanent revocation
-  // is final (migration 0002), so it comes last.
-  await standing(`INSERT INTO coord_restrictions SELECT rid, 'kind_a', 'test_reason', 0 FROM coord_identities WHERE ${callers}`, 1,
-    'identity_restricted')();
-  await standing(`DELETE FROM coord_restrictions; UPDATE coord_identities SET status = 'suspended' WHERE ${callers}`, 1,
-    'identity_suspended')();
-  await standing(`UPDATE coord_identities SET status = 'active', tv = 2 WHERE ${callers}`, 1, 'credential_outdated')();
+  // Each standing the runner checks, for every caller at once, set through its events as 008D will. Permanent
+  // revocation is final (migration 0002), so it comes last.
+  await standing(callers((r) => states.restrict(d1, r, KIND_A)), 1, 'identity_restricted')();
+  await standing(callers((r) => { states.lift(d1, r, KIND_A); states.suspend(d1, r); }), 1, 'identity_suspended')();
+  await standing(callers((r) => { states.reinstate(d1, r); states.rotate(d1, r); }), 1, 'credential_outdated')();
   for (const [i, [, n, op]] of ops.entries()) assert.deepEqual(strip((await op(2, n)).external), strip(answers[i]), `current ${i}`);
   // A historical event never establishes present authority: once A is no longer a steward, A's issuance, cancellation
   // and revocation are no longer acknowledged. The redemption and the renunciation need no role and still are.
@@ -825,7 +835,7 @@ test('RA2 every replay needs the caller\'s current standing, and stewardship whe
   }
   committed();
   assert.equal(liveGrant(d1, A, 'steward'), null); // nothing restored
-  await standing(`UPDATE coord_identities SET status = 'revoked' WHERE ${callers}`, 2, 'identity_revoked')();
+  await standing(callers((r) => states.revoke(d1, r)), 2, 'identity_revoked')();
 });
 
 // RS: last-steward protection under competing removals
@@ -857,7 +867,7 @@ test('RS1 competing removals of a kind\'s two stewards, interleaved: one succeed
   assert.deepEqual(effective(d1), ['carol:steward']);
   // The other steward loses its standing (as 008D or the operator would) between the checks and the batch.
   d1 = await pair();
-  second = await renounceRole(late(d1, async () => exec(d1, `INSERT INTO coord_restrictions VALUES ('${C}', 'kind_a', 'test_reason', 0)`)),
+  second = await renounceRole(late(d1, async () => states.restrict(d1, C, KIND_A)),
     await cred(A), { kind: KIND_A, role: 'steward', grant_id: d1.grantA, nonce: nonce() });
   assert.deepEqual(second.external, refused('last_steward'));
   assert.deepEqual(effective(d1), ['alice:steward']);
@@ -992,10 +1002,10 @@ test('RL4 missing or excess effects abort before commit, even with 0003\'s rules
   // The last-steward guard blinded in the guard and its diagnosis: the post-condition still refuses to commit a kind
   // with no effective steward. C is restricted, so A is the only effective steward.
   const blind = rewriting(d1, (s) => s.replace(/EXISTS \(SELECT 1 FROM coord_effective_roles WHERE kind = \?\d+ AND role = 'steward' AND rid IS NOT \?\d+\)/g, '1'));
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${C}', 'kind_a', 'test_reason', 0)`);
+  states.restrict(d1, C, KIND_A);
   await unchanged(d1, async () => renounceRole(blind, await cred(A), { kind: KIND_A, role: 'steward', grant_id: d1.grantA, nonce: nonce() }),
     unknown);
-  exec(d1, 'DELETE FROM coord_restrictions');
+  states.lift(d1, C, KIND_A);
   // With 0003's grant and code rules dropped, a grant of another role, or a code bound to another role: each one row,
   // so only the post-conditions see them.
   exec(d1, 'DROP TRIGGER coord_roles_insert_matches; DROP TRIGGER coord_codes_insert_matches');
@@ -1145,9 +1155,9 @@ test('RX4 exact targeting keeps ownership: nobody renounces another\'s grant, an
   await unchanged(d1, () => revoke(d1, B, { rid: B, grant_id: gB }), refused('not_steward'));
   await unchanged(d1, () => revoke(d1, B, { rid: E, grant_id: gE }), refused('not_steward'));
   // A restricted holder renounces nothing in that kind, even with its exact grant (D7).
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${B}', 'kind_a', 'test_reason', 0)`);
+  states.restrict(d1, B, KIND_A);
   await unchanged(d1, () => renounce(d1, B, { grant_id: gB }), refused('identity_restricted'));
-  exec(d1, 'DELETE FROM coord_restrictions');
+  states.lift(d1, B, KIND_A);
   assert.deepEqual(effective(d1), before);
   assert.deepEqual([liveGrant(d1, B, 'reviewer'), liveGrant(d1, E, 'reviewer'), liveGrant(d1, C, 'steward')], [gB, gE, gC]);
 });
@@ -1157,10 +1167,10 @@ test('RX5 last-steward protection with exact targeting: a named steward grant en
   await unchanged(d1, () => renounce(d1, A, { role: 'steward', grant_id: d1.grantA }), refused('last_steward')); // A alone
   // C restricted: a stored live steward grant that does not count. Its exact grant is removed; A stays.
   const gC = await appoint(d1, A, C, 'steward');
-  exec(d1, `INSERT INTO coord_restrictions VALUES ('${C}', 'kind_a', 'test_reason', 0)`);
+  states.restrict(d1, C, KIND_A);
   await unchanged(d1, () => renounce(d1, A, { role: 'steward', grant_id: d1.grantA }), refused('last_steward'));
   assert.equal((await revoke(d1, A, { rid: C, role: 'steward', grant_id: gC })).external.grant_id, gC);
-  exec(d1, 'DELETE FROM coord_restrictions');
+  states.lift(d1, C, KIND_A);
   assert.deepEqual(effective(d1), ['alice:steward']);
   // C appointed again: the old grant's id ends nothing; the new one ends C's role while A remains, and A is last again.
   const gC2 = await appoint(d1, A, C, 'steward');
@@ -1243,7 +1253,8 @@ test('RZ2 coord-roles.js: its imports, no logging, network or other clocks, no c
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const imports = (f) => [...source(f).matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort();
   const roles = source('coord-roles.js');
-  assert.deepEqual(imports('coord-roles.js'), ['coord-authority.js', 'coord-codes.js', 'coord-ids.js', 'coord-op.js', 'research-auth.js']);
+  assert.deepEqual(imports('coord-roles.js'), ['coord-authority.js', 'coord-codes.js', 'coord-ids.js', 'coord-op.js', 'coord-voids.js',
+    'research-auth.js']); // coord-voids.js: 008D.1
   assert.deepEqual(imports('coord-issue.js'), ['config.js', 'coord-authority.js', 'coord-bootstrap.js', 'coord-codes.js',
     'coord-ids.js', 'coord-op.js', 'research-auth.js']); // unchanged by role codes
   for (const f of ['coord-roles.js', 'coord-issue.js']) {
@@ -1265,7 +1276,7 @@ test('RZ2 coord-roles.js: its imports, no logging, network or other clocks, no c
   }
   assert.ok(reached.has('relay.js') && reached.has('coord.js'));
   assert.ok(!reached.has('coord-roles.js') && !reached.has('coord-issue.js'));
-  // 008C.3 adds no migration.
+  // 008C.3 adds no migration; 008D.1 adds 0004 (IR1).
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
-    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql']);
+    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']);
 });
