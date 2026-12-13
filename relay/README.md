@@ -25,7 +25,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `canon.js` | canon-v1 canonical JSON and `sha256:` hashes of COORD documents (`contracts/canon-v1/`); no route uses it yet |
 | `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
-| `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard and the minter for enrollment; no route uses it yet |
+| `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard, the minter for enrollment, `successorMinter()` for rotation and its recovery (it mints only under the key that authenticated the credential), and `credentialOf()` for rotation recovery alone; no route uses it yet |
 | `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET`, their format and that they share no key material; the one constant-time check of a presented secret |
 | `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_` and `s_` ids |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
@@ -39,6 +39,8 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-restrict.js` | a kind steward restricts another identity in the kind and lifts one named restriction (COORD §3.2, §4.5, §5); no route uses it yet |
 | `coord-suspend.js` | the operator's secret check (`operatorRefusal`), and the operator's suspension and reinstatement of an identity (COORD §9.1); no route uses it yet |
 | `coord-revoke.js` | an identity's permanent revocation of itself (COORD §9.1); no route uses it yet |
+| `coord-rotate.js` | an identity's rotation of its own credential and the commit-reveal recovery of a lost rotation answer (COORD §9.1, §9.4); no route uses it yet |
+| `coord-fields.js` | the strict request-field check every operation since 008D.2 makes first (COORD §10.1); no route uses it yet |
 
 ## Parking and forwarding
 
@@ -841,7 +843,7 @@ Required before 008D.2's endpoints:
 
 Required of 008D.3 (rotation and its recovery): the bindings above, `gen` included; recovery that requires the exact
 committed rotation, its version still current and its generation unchanged (COORD §9.4); and a check that reads
-events and excludes this attempt's own event.
+events and excludes this attempt's own event. All built in 008D.3 (below).
 
 ## Identity lifecycle operations (008D.2)
 
@@ -871,7 +873,8 @@ version, status and, in a kind scope, restriction there (`unauthorized`, `creden
   bootstrap secret, exported as `operatorRefusal`.
 
 **Strict request fields (COORD §10.1; 008D.2 final review, 2026-12-13).** Each operation checks its input first, with
-a small local `exactly(input, names)` in each module (no shared module, no dependency): a plain object (prototype the
+`exactly(input, names)` from `coord-fields.js` (one shared module since 008D.3, no dependency; it replaced three
+identical local copies, behaviour unchanged): a plain object (prototype the
 plain object prototype, or none) whose own properties are exactly the operation's fields, each an enumerable data
 property. Anything else is `bad_request` before any store call: a missing field; an unexpected one, whatever its
 value (an unknown name, a scope, generation, version, record or actor field the operation does not have, a symbol
@@ -886,7 +889,7 @@ The earlier operation libraries are not retrofitted and still ignore fields they
 `cancelOperatorCode`, `redeemBootstrapCode`, `enroll`, `recoverEnrollment`, `issueOperatorEnrollmentCode`,
 `issueStewardEnrollmentCode`, `issueRoleCode`, `cancelStewardCode`, `redeemRoleCode`, `revokeRole` and `renounceRole`.
 Each is an endpoint-readiness review item: before it is on a route, it or its endpoint enforces the same rule. Every
-later operation, 008D.3's included, enforces it itself.
+later operation enforces it itself, as 008D.3's rotation and recovery do.
 
 **Reason codes (D7; contents decided 2026-12-12).** Fixed lists, changeable without a migration as long as each code
 keeps 0004's format. A reason is stored on its record, never on an event or in an answer.
@@ -944,7 +947,11 @@ commit:
 
 A failure at any statement rolls everything back (RS12, SU11, RV8). With 0004's rules dropped, the runner's counted
 effects and post-conditions still abort a missing, short or excess void, a wrong record, a generation left or moved
-twice and a version moved (RS13, SU12, RV9).
+twice and a version moved (RS13, SU12, RV9). [008D.3 final review] The version-moved variants of SU12 (suspension and
+reinstatement) and RV9 wrote an unqualified `tv`, which is ambiguous in `UPDATE ... FROM` (the event has a `tv` too):
+the batch failed as SQL before any rule was reached, so the tests passed without testing the post-condition. They now
+write `coord_identities.tv + 1` (valid, and allowed by 0002's step rule), and each asserts the store's own message:
+the runner's post-condition (`coord_assert`) at the batch's last statement.
 
 **Voids and last-steward protection.** Each change voids exactly `coord_voidable` for its scope, through
 `coord-voids.js`, and never restates the set: a restriction the target's codes in its kind, a suspension or
@@ -974,7 +981,7 @@ That refusal, like any refused retry, does not establish that an earlier unresol
 sent can also be refused, for example after a suspension (RV7). Lifting a revoked identity's restriction restores
 nothing: it stays `revoked` at the same generation and version, every credential version stays refused, its grants
 (never ended, L20) still count nowhere, its voided codes stay void and never redeem, and enrollment recovery stays
-unavailable (RV15). Rotation and its recovery are 008D.3; both require an active identity.
+unavailable (RV15). Rotation and its recovery (008D.3, below) both require an active identity.
 
 **Replays and unknown outcomes.** The identical request after a commit is answered from its event, naming its own
 record, and never applied again. An acknowledgement needs current authentication and authorization:
@@ -1001,7 +1008,8 @@ Required before these operations are on any route (the 008D.1 list above still a
   that is recorded, the checks before acting (including that §5 refuses to suspend a last steward), when the secret is
   set and removed, how a suspension id is found, and that suspension only contains a compromised credential while
   reinstatement restores it;
-- compromised-credential containment beyond suspension: rotation (008D.3) and the outstanding-code read;
+- compromised-credential containment beyond suspension: rotation exists locally (008D.3, below), but a stolen
+  current credential can rotate too; the outstanding-code read and the operator runbook remain;
 - a separate review of database restores, which undo revocations, suspensions, restrictions, voids and rotations;
 - endpoint security and failure throttling (O14), and HTTP paths and statuses. These five operations already refuse
   unexpected fields (strict request fields, above); that the endpoint passes them the parsed body unchanged is checked
@@ -1017,8 +1025,127 @@ Required of 008D.3 (COORD §9.4): rotation binds its credential's current versio
 independent recovery commitment and its request nonce, in its fingerprint and its guard. Its recovery requires the
 exact committed rotation, the replacement version still current, the generation unchanged, an active identity, the
 exact schema and the original 900-second window. A suspension ends every earlier recovery for good; a kind restriction
-alone blocks neither. Both accept exactly their fields (strict request fields, above). Rotation and its recovery are
-not implemented here.
+alone blocks neither. Both accept exactly their fields (strict request fields, above). Built in 008D.3 (next
+section).
+
+## Credential rotation and recovery (008D.3)
+
+Two operations in `coord-rotate.js`, each returning `{internal, external}`. No migration: 0004 already holds the
+`rotate` action, the event's `tv`, `gen` and `commitment`, the unique rotation per (identity, version), global
+commitment uniqueness and the transition rule that ties a version step to its event. No route, endpoint, binding or
+secret value. Each input is exactly the fields shown (`coord-fields.js`).
+
+| Operation | Principal and scope; action | Refusals, in order | Effects | Success answer |
+|---|---|---|---|---|
+| `rotateCredential(db, env, cred, {tv, gen, commitment, nonce})` | the caller's current credential, identity scope; `rotate` | before any store call: `bad_request` (strict fields; `tv` a safe integer from 1 to `TV_MAX` − 1 and the credential's version; `gen` a safe integer from 0 to 999,999,999,999,999; `commitment` 64 lowercase hex digits and not the commitment of `nonce`; `nonce`), `coord_not_configured` (no usable research secret), `unauthorized` (the credential does not verify under that secret: it was authenticated with another key), outcome `unavailable` (minting failed); then the runner's `coord_schema_mismatch`, `unauthorized`, `credential_outdated`, `identity_revoked`, `identity_suspended`, `request_reused`; then `state_changed` (the generation is not `gen`), `commitment_reused` (on any other event, enrollment or rotation) | the `rotate` event, then the identity's version `tv + 1`, generation and status kept | `replay: false`, `tv` (the new version), `credential` |
+| `recoverRotation(db, env, cred, {recovery})` | the credential the rotation superseded, read through `credentialOf()`; no action, no event | `bad_request` (strict fields, a malformed nonce), `coord_not_configured`, `unauthorized` (as rotation's), outcome `unavailable` (crypto or store failed); then one read: `coord_schema_mismatch`, `recovery_unavailable` | none | `tv`, `credential` |
+
+**Credentials (COORD §3.3).** A superseded credential still passes the signature check, which reads nothing; every
+ordinary operation and read then refuses it inside its own transaction or read (`credential_outdated`, RO2: eleven
+operation libraries and both read scopes, one and two versions behind). Rotation recovery alone accepts it, through
+`credentialOf()`, which no other module imports (RO16) and which refuses any object that `credential()` did not
+make (RO4, RO11). The replacement is minted for `tv + 1` with the research secret before anything is sent and is
+never stored; recovery derives it again (RO1, RO11).
+
+**The key that mints is the key that authenticated (008D.3 final review).** Both operations mint only through
+`successorMinter(env, cred)` in `research-auth.js`, never through the enrollment minter (RO16). `credential()` keeps
+each credential's own signature in a module-private `WeakMap`, beside the existing brand. `successorMinter` signs the
+credential's `v1r:<rid>:<tv>` again with the key from the `env` it is given, compares the result with that signature
+in constant time, and mints `(rid, tv + 1)` only if they match. A credential authenticated under one
+`RESEARCH_TOKEN_SECRET` therefore never yields a successor signed with another, even if a caller passes a different
+`env` to the operation than the one the credential was checked with. The answer is `unauthorized`, what `credential()`
+would answer under that key, before any store call: no event, no version step, no credential (RO18, both directions,
+rotation and recovery of an otherwise eligible committed rotation). Keys compare as HMAC uses them, as `coordKey()`
+compares secrets: a secret and the same secret zero-padded are one key, and `credential()` already accepts the same
+tokens under both (RO18). Nothing of the binding leaves: a credential is still exactly `{rid, tv}`, `credentialOf()`
+returns only those, and no signature or secret is stored, logged, put in an event or fingerprint, or answered (RO14,
+RO18). Caller-built, copied, cloned, proxied or prototype-derived objects are refused as before (TypeError, before any
+store call), and a forged token fails `credential()` (RO18). Missing, malformed or reused key configuration is still
+`coord_not_configured`, and a failing crypto implementation `unavailable`, in both operations (RO4, RO11, RO18).
+
+**The rotation's transaction.** The guard holds when the schema is exact, the credential's version is the stored one
+and the identity active, the nonce is unused, the generation is `gen` and the commitment is on no other event (the
+check excludes this attempt's own event, for the diagnosis). Then the event (the caller as actor and subject, version
+`tv + 1`, the stored generation, the commitment, the service time), and one counted effect: the version step, from
+the event, on an active identity in the event's generation at the version before it. Before commit: this attempt's
+event is a `rotate` by the caller of itself, at `tv + 1`, in generation `gen`, with the request's commitment, and the
+identity is active at exactly that version and generation. Codes, grants, restrictions, the status and the generation
+are untouched (RO1, whole tables compared). A failure at any of the five statements rolls everything back; a missing,
+doubled or misdirected step, a moved generation or status, an event at the wrong version or with another commitment
+abort before commit, with 0004's rules and again with them dropped (RO8). With 0004's event-shape rule dropped as well
+(labelled), an event with another action (`revoke_self`) or another commitment reaches the post-condition, which
+refuses it at the batch's last statement (`coord_assert`, RO8): the action and the commitment are checked inside the
+transaction.
+
+**Releasing the credential.** The credential leaves only when the outcome is `applied` and the event's actor, subject,
+version and generation are the intended ones; its action and commitment were checked before commit. Any discrepancy
+is `coord_inconsistent`, with no credential, although the rotation may have committed: recovery then returns the
+credential (RO15). A `replayed` outcome contradicts the stored state (a rotation is never acknowledged) and is
+`coord_inconsistent` too.
+
+**Expected state.** `tv`, `gen` and the commitment are in the fingerprint. A request left unresolved across a
+suspension and a reinstatement, sent or rolled back, in the same second, is `state_changed` and leaves the version
+alone (RO7). Two rotations from one credential, interleaved: one applies, the other is `credential_outdated`, and only
+the first's recovery works (RO9). A suspension or a revocation first refuses the rotation; a restriction first does
+not (RO9, L9).
+
+**Recovery (COORD §9.4).** One statement, on the service clock: the exact schema; the `rotate` event of the
+credential's identity to the presented version + 1, by the identity itself, with the commitment of the revealed nonce;
+that version still current, the generation still the event's, the identity active; `at <= now < at + 900`. Every
+mismatch is `recovery_unavailable`: a wrong nonce, another identity's proof or credential, the current credential, a
+credential two versions behind, no rotation, a later rotation (RO11), a suspension, even reinstated in the same second
+inside the window, a revocation (RO12), outside the window or a clock before the commit (RO13). A kind restriction
+does not block it (RO12). Repeated inside the window, it returns the identical credential, one read each, and the
+database is unchanged (RO11). It writes nothing and records no event. A clock set back inside the window is not
+noticed (RO13): a read stores nothing.
+
+**Commitments.** One recovery nonce opens one recovery: a commitment on an enrollment is refused for a rotation, one on
+a rotation for another rotation, by the same or another identity, and for an enrollment (`commitment_reused`); the
+commitment of the request nonce is `bad_request`. Without a credential that holds, the answer is the same whatever
+the commitment (`credential_outdated`, `identity_suspended`), so stored commitments cannot be probed (RO6). No answer
+carries a commitment, event id, request key, fingerprint or attempt (RO14).
+
+**Lost responses and the client (COORD §9.4).** The client stores its request nonce and recovery nonce durably before
+sending. On an unknown outcome it tries recovery first, then the identical original request, never a new nonce or
+commitment. Never sent or rolled back: recovery is unavailable, and the identical request applies once (RO10). Lost
+after commit: recovery returns the credential the answer would have carried; the identical request is
+`credential_outdated`, which alone does not say which rotation committed, and never advances the version again; after
+the window recovery is unavailable although the rotation committed (RO10). If the answer and the recovery nonce are
+both lost, there is no general recovery (COORD §9.2, §9.3).
+
+**Remaining risks.** A research credential is a bearer token with no expiry: whoever holds the current one can perform
+every authorized identity-wide operation, rotate it (keeping the holder out) or revoke the identity. Whoever intercepts
+a recovery request (the superseded credential and the recovery nonce) inside the window obtains the replacement.
+Reinstatement restores the current ordinary credential, a stolen one included. There is no general credential
+recovery (COORD §9.2). A clock set back inside the window is not noticed (RO13; COORD §9.4). A database restore can
+bring back superseded credentials, ended recoveries and voided codes. TLS is the protection against interception;
+throttling bounds probing. Enrollment recovery ends at the first rotation (RO14).
+
+Evidence: node:sqlite and Node's WebCrypto, one call at a time (`test/coord-rotate.test.js`). Competing changes are
+interleaved sequentially; nothing ran on workerd or deployed D1. States written outside the operations are labelled:
+the version set next to `TV_MAX` with 0004's transition rule and 0002's version step dropped (RO5), those rules and
+then 0004's event-shape rule dropped to test the runner alone (RO8), and a rotation event stored with a request's own key while the version stayed,
+as only a restore or an out-of-band write could leave it (RO15).
+
+**Final review (2026-12-13).** Approved as built: `TV_MAX` refused as `bad_request` before the store; a `replayed`
+rotation outcome treated as `coord_inconsistent` with no credential; the event's action and commitment checked by the
+pre-commit post-condition; the expected generation in both the guard and the post-condition; the shared
+`coord-fields.js`; the strict-field semantics; the limited disclosure that a commitment is taken, to an authenticated
+eligible caller only (`commitment_reused`), subject to endpoint throttling; the existing internal error codes. Two
+corrections were made in the review: the key binding above (RO18), and the SU12/RV9 version-moved variants
+(Identity lifecycle operations, above). The 008C operation libraries still ignore unexpected fields; they are reviewed
+against the strict-field rule before their endpoints, not in this milestone.
+
+Required before rotation or its recovery is on any route (the 008D.1 and 008D.2 lists still apply):
+- an authorized read of the identity's current version and generation, from which a client builds a rotation;
+- PLSI-side durable storage of the request nonce, the recovery nonce and the replacement credential (D8, COORD §9.2);
+- endpoint security: TLS only, failure throttling of rotation and recovery (O14), HTTP paths and statuses, and the
+  parsed body passed unchanged;
+- the operator runbook (O10), including a compromised credential that has already been rotated;
+- the database restore review: a restore can bring back a superseded credential and its recovery;
+- primary-database reads for the guard and for recovery's read: a stale replica could still show the version and
+  generation of a rotation that a later suspension or rotation has ended;
+- platform verification P1, P2 and P5.
 
 ## Limits
 
@@ -1055,6 +1182,10 @@ npx wrangler pages deploy public --project-name=plsi-mothership-relay
 The D1 fake (`test/d1.js`) copies D1's result shape and batch semantics over node:sqlite (Node prints an experimental
 warning) and is stricter than node:sqlite about multiple statements, binding counts and transaction control. Its
 results are node:sqlite evidence: sequential, local, and silent on deployed D1 and on concurrent batches.
+
+Deferred test maintenance: `test/security.test.js` 'limits are fixed windows' reads the wall clock (`Date.now()`) and
+expects a second not to tick over between its reading and the relay's; under load it can, and the test fails without a
+defect. It predates COORD and is left as it is; the COORD mutation runs re-run a failure of that test alone.
 
 For a dashboard drag-and-drop deploy (Direct Upload), which takes a single `_worker.js` file but not the module
 folder: `npm run upload` bundles the worker into `upload/_worker.js` (esbuild) next to the HTML pages and `relay.css`;

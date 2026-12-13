@@ -27,6 +27,7 @@ import { COORD } from './config.js';
 import { presentedRefusal } from './coord-keys.js';
 import { CURRENT, OPERATOR, answered, protectedChange } from './coord-op.js';
 import { parseNonce } from './coord-codes.js';
+import { exactly } from './coord-fields.js';
 import { isId, newId } from './coord-ids.js';
 import { everyKindKeepsSteward, stewardsKeptAfter } from './coord-authority.js';
 import { VOID_CODES, allVoided, voidCount } from './coord-voids.js';
@@ -40,14 +41,6 @@ const unavailable = () => answered({ ok: false, outcome: 'unavailable' });
 // Each request's fields, all required (§10.1).
 const FIELDS = Object.freeze({ suspend: Object.freeze(['rid', 'reason', 'gen', 'nonce']),
   reinstate: Object.freeze(['rid', 'suspension_id', 'nonce']) });
-// Strict fields (§10.1): a plain object whose own properties are exactly `names`, each an enumerable data property. A
-// missing or extra field, a symbol key, an accessor or another form refuses the whole request before a value is read.
-const exactly = (input, names) => input !== null && typeof input === 'object'
-  && [Object.prototype, null].includes(Object.getPrototypeOf(input)) && Reflect.ownKeys(input).length === names.length
-  && names.every((n) => {
-    const d = Object.getOwnPropertyDescriptor(input, n);
-    return d?.enumerable === true && 'value' in d;
-  });
 
 // Why the presented text is not the operator's secret, or null when it is: 'coord_not_configured'
 // (COORD_OPERATOR_SECRET missing, malformed or sharing key material with another secret), 'coord_unavailable' (the

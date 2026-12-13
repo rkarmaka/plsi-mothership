@@ -4,14 +4,16 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-11).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-13).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally (node:sqlite evidence only) | migrations 0001 to 0003: research identities and restrictions, the kind and action registries (no kind is registered), codes, role grants, kind initialization and audit events with their integrity triggers, and the effective-authority view; the storage adapter (§11); research-credential verification and the read-time identity check (no credential is minted); request nonces, fingerprints and code digests (§10.1); the COORD secret checks; and the protected-change runner (§10.1). The only COORD route is `GET /coord/info` |
-| Not implemented | every operation and endpoint that changes coordination state: bootstrap issuance, cancellation and redemption; enrollment and its recovery; code issuance and cancellation; role grants, revocation and renunciation; restriction, suspension, rotation and permanent revocation; audit reads; and every Gazette and Geroprotectors capability |
-| Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item, and gates P1 and P2 (§15), are open |
-| Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET` and `COORD_BOOTSTRAP_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0004 (schema version 4): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids and audit events with their integrity triggers, and the effective-authority view; the storage adapter (§11); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery |
+| Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
+| Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id), and audit reads (O13) |
+| Not implemented: kernel and services | the shared scientific kernel (the version, review, decision and transaction interfaces, §1.3, O15), the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
+| Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item and gates P1, P2 and P5 (§15) are open; concurrency is shown only by sequential interleaving on node:sqlite |
+| Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
 It finalizes the identity and authorization policies ID-1…ID-8 (decided 2026-12-06, with the final clarifications
 recorded in §17). It also records the approved
@@ -131,7 +133,8 @@ is.
 - roles are in `coord_roles`.
 
 Every change of status, credential version or generation is tied to the one event that produced it (relay/README.md).
-The operations that restrict, lift, suspend, reinstate and revoke are 008D.2; rotation is 008D.3.
+The operations that restrict, lift, suspend, reinstate and revoke are 008D.2; rotation is 008D.3 (local since
+2026-12-13, on no route: `coord-rotate.js`, §9.1, §9.4).
 
 [008D.2, 2026-12-12] Those five operations exist locally, on no route (`coord-restrict.js`, `coord-suspend.js`,
 `coord-revoke.js`; relay/README.md). Reasons come from fixed lists (D7; contents decided 2026-12-12), kept in
@@ -161,6 +164,27 @@ sig = HMAC-SHA256(RESEARCH_TOKEN_SECRET, "v1r:" + rid + ":" + tv)
 
 Here `tv` is the identity's current credential version. A token is valid only while its `tv` equals the stored
 version. Rotation increments the version (§9.1), and v1 tokens carry no expiry.
+
+[008D.3, 2026-12-13] Current and superseded credentials:
+- the credential check (`credential()`) verifies the signature only and reads nothing, so a superseded token still
+  parses. Every ordinary operation and read then requires the stored version, inside its own transaction or read
+  (`actorCheck()`, `identity()`): a superseded credential is `credential_outdated`, one above the stored version
+  `unauthorized`;
+- the one exception is rotation recovery (§9.4). It accepts the credential that the rotation being recovered
+  superseded (version current − 1), only through the accessor `credentialOf()`, used by that operation alone, and only
+  together with the recovery nonce, within the window. It authorizes nothing else, and no other operation reads a
+  credential's fields this way;
+- a replacement is minted as `HMAC(RESEARCH_TOKEN_SECRET, "v1r:" + rid + ":" + (tv + 1))`, the same format, from the
+  same secret, never from the bootstrap or operator secret. Nothing stores it: it is derived again when recovered;
+- [008D.3 final review, 2026-12-13] the key that mints a replacement is the key that authenticated the credential.
+  Rotation and its recovery mint only through `successorMinter()` (`research-auth.js`). It signs the credential's
+  `v1r:<rid>:<tv>` again with the minting key and compares the result, in constant time, with the signature the
+  credential's own token carried; only then does it mint `(rid, tv + 1)`. Otherwise the answer is `unauthorized` (what
+  the credential check would answer under that key), before any store call. Keys compare as HMAC uses them, as the
+  secret-separation check compares secrets (§9.1). The signature is held in a module-private `WeakMap` beside the
+  existing brand, in memory only. It is never exported, stored, logged, put in an event or fingerprint, or answered,
+  and `credentialOf()` does not return it. A credential object is still exactly `{rid, tv}`, and an object that the
+  credential check did not make is still refused.
 
 `RESEARCH_TOKEN_SECRET` is a relay secret, separate from `TOKEN_HMAC_SECRET`, `ADMIN_KEY`, `INTAKE_KEY` and the
 bootstrap secret. Rotating it invalidates every research credential at once. While no recovery mechanism exists
@@ -472,13 +496,33 @@ integration.
 
 | Operation | Who | Effect | Guard |
 |---|---|---|---|
-| Rotation | the identity, with its current credential | `tv + 1` in one transaction; the previous credential is invalid from that commit | §3.4 |
+| Rotation | the identity, with its current credential | `tv + 1` in one transaction; the previous credential is invalid from that commit | §3.4; the expected generation (§10.1) |
 | Scoped restriction, and its removal | an effective steward of kind *k* | as in §3.2, in kind *k* only | last steward (§5) for a restriction |
 | Permanent revocation | the identity itself, with its current credential | status `revoked`: every credential stops working; the research id and handle stay reserved forever; past authorship and attribution are kept | last steward (§5) |
 | Global suspension, and reinstatement | the operator, exceptionally | status `suspended`, or back to `active` | last steward (§5) for a suspension |
 | Credential recovery | — | DEFERRED | — |
 
 What revocation or suspension does to domain state (live assignments, memberships, ownership) is DOMAIN.
+
+[008D.3, 2026-12-13] Rotation exists locally, on no route: `rotateCredential(db, env, cred, {tv, gen, commitment,
+nonce})` (`coord-rotate.js`; relay/README.md):
+- the caller's own current credential, at identity scope (a kind restriction does not block it, L9); the identity
+  active; the exact schema; `tv` equal to the credential's version and to the stored one; `gen` equal to the stored
+  generation (`state_changed` otherwise); a commitment to an independent recovery nonce, never the request nonce's,
+  on no other event (`commitment_reused`); `tv`, `gen` and the commitment are in the fingerprint;
+- the replacement is minted for `tv + 1` before anything is sent: without a usable research secret, or if minting
+  fails, nothing is sent and nothing commits. It is minted only under the key that authenticated the credential
+  (§3.3); a credential authenticated under another key is `unauthorized`, and nothing is sent. A version with no next
+  one (`TV_MAX`) is refused before the store;
+- one protected change: the `rotate` event (the identity as actor and subject, the new version, the unchanged
+  generation, the commitment, the event's time), then the version step that migration 0004's transition rule ties to
+  it, with every effect counted and the post-conditions checked before commit. Codes, grants, restrictions, the
+  status and the generation are untouched;
+- the answer `{ok: true, replay: false, tv, credential}` is given only when this attempt's event is exactly the
+  rotation intended; any discrepancy is `coord_inconsistent` and no credential leaves. A rotation is never
+  acknowledged: the identical request after the commit presents the superseded credential and is
+  `credential_outdated`, with no authentication exception (L16). Rotation recovery (§9.4) is the way back to a lost
+  answer.
 
 [POLICY, L7, 2026-12-12] The operator suspends and reinstates through a separate principal (`OPERATOR`),
 authenticated by `COORD_OPERATOR_SECRET`. That secret shares no key material with any other COORD or WIRE secret.
@@ -589,8 +633,9 @@ from an intercepted copy of it: whichever arrives first is applied, and its answ
 Intercepting the recovery request (code and nonce) yields the credential within the window. The transport (TLS) is
 the protection against all three.
 
-The rotation part below was approved on the 008D review (L8, L9, L13, 2026-12-12) and is built in 008D.3. The
-recovery accepts the superseded credential in that one operation only; ordinary authentication is unchanged.
+The rotation part below was approved on the 008D review (L8, L9, L13, 2026-12-12) and is built in 008D.3 (local, on
+no route). The recovery accepts the superseded credential in that one operation only; ordinary authentication is
+unchanged.
 
 [POLICY, 008D review, 2026-12-12] Recovery invalidation:
 - a suspension permanently ends every earlier outstanding recovery of the identity, enrollment or rotation, even if
@@ -640,7 +685,8 @@ a normal protected operation.
 commitment digest exist locally since 008C.1, and the recovery operation since 008C.2 (`coord-enroll.js`, on no
 route). The window holds while `at <= now < at + 900` on the service clock: a code redeems only while
 `now < expires_at`, and a clock that reads earlier than the commit is refused. Rotation recovery (commit-reveal
-against the event of the rotation, L8) is built in 008D.3. Its eligibility needs:
+against the event of the rotation, L8) exists locally since 008D.3 (`coord-rotate.js`, on no route). Its eligibility
+needs:
 - the exact committed rotation;
 - the recovery nonce and the superseded credential;
 - that the rotation's version is still current and its generation unchanged;
@@ -649,6 +695,56 @@ against the event of the rotation, L8) is built in 008D.3. Its eligibility needs
 - `at <= now < at + 900`.
 
 The clock-rollback limits above apply to it as well.
+
+**Rotation recovery as built [POLICY, L8, L9, L13, L16 (O11); implementation 008D.3, 2026-12-13].**
+`recoverRotation(db, env, cred, {recovery})` (relay/README.md):
+- `cred` is the credential the rotation superseded (version current − 1), from the credential check and read only
+  through `credentialOf()`; `recovery` is the nonce whose commitment the rotation carried. Exactly that one field;
+- one read, a single statement on the service clock, requires: the exact schema; a committed `rotate` event of that
+  identity, by the identity itself, to the presented version + 1; the commitment of the revealed nonce on it; that
+  version still the stored one; the stored generation still the event's; the identity active; and
+  `at <= now < at + 900`;
+- the answer is `{ok: true, tv, credential}`, the very credential the rotation's own answer carried, derived again.
+  Every ineligible request is `recovery_unavailable`, whether or not any rotation exists; apart from it, only
+  `bad_request`, `coord_not_configured`, `unauthorized` (the presented credential does not verify under the minting
+  key, §3.3; checked before the read), `coord_schema_mismatch` and `coord_unavailable`. No commitment, event id,
+  request key, fingerprint, attempt or event leaves;
+- it writes nothing: no identity, rotation, record or audit event, and it never extends the window. Asked again
+  inside the window, it gives the identical credential and changes nothing;
+- a later rotation, a permanent revocation and a suspension each end it for good. A suspension ends it even when the
+  identity is reinstated inside the window and in the same second: the generation moved, whatever the clock says. A
+  kind restriction alone does not end it (L9).
+
+**Unknown outcomes and the client [POLICY, 2026-12-13].** A client keeps its request nonce and its recovery nonce in
+durable storage before it sends a rotation (where PLSI keeps them is D8, §9.2). When the outcome is unknown:
+- it first tries recovery with the superseded credential and the recovery nonce. A credential settles it: the rotation
+  committed;
+- if recovery is unavailable, it reconciles with the identical original request: the same nonce, version, generation
+  and commitment, with the superseded credential. A request that never committed applies once, and only if its
+  expected version and generation still hold (otherwise `state_changed` or `credential_outdated`). One that committed
+  never advances the version again;
+- `credential_outdated` alone does not show which rotation committed, and `recovery_unavailable` alone does not show
+  that the original failed (the window may have passed, or a suspension intervened). Neither undoes anything;
+- it never sends an unresolved rotation again with a new request nonce or a new commitment;
+- if both the answer and the recovery nonce are lost, or the window passes, there is no general recovery (§9.2): the
+  superseded credential is refused, and §9.3 applies.
+
+**Remaining risks [2026-12-13; confirmed on the 008D.3 final review].**
+- A research credential is a bearer token with no expiry. Whoever holds the current one acts as the identity and can
+  perform every authorized identity-wide operation: it can rotate it, which supersedes the holder's and keeps the
+  holder out, or revoke the identity for good. Recovery never helps the holder against such a rotation: it returns
+  only the credential of a rotation whose recovery nonce the caller holds. Suspension contains it.
+- Reinstatement restores the current ordinary credential, a stolen one included (§9.1, L11).
+- Whoever intercepts a rotation recovery request (the superseded credential and the recovery nonce) within the window
+  obtains the replacement credential. Whoever intercepts a rotation request and its answer obtains the replacement
+  directly.
+- There is no general credential recovery (§9.2): with the answer and the recovery nonce both lost, or the window
+  passed, §9.3 applies.
+- A service clock set back inside the window is not noticed: the recovery read stores nothing (the clock-rollback
+  limits above). It is an unresolved platform concern (§15).
+- Restoring the database to an earlier state can bring back superseded credentials, ended recoveries and voided or
+  cancelled codes. The restore review (relay/README.md) must cover it.
+- TLS is the protection against interception, and endpoint throttling (O14) must bound probing before exposure.
 
 ### 9.5 Unresolved lost responses [OPEN]
 
@@ -758,6 +854,9 @@ bodies, user-agent strings or any other personal information the event does not 
     authenticate now. Their expected-state and record checks do not apply to the acknowledgement;
   - [008D.2] a permanent self-revocation is never acknowledged: the identical request after a commit is
     `identity_revoked`, with no authentication exception (L16);
+  - [008D.3] a rotation is never acknowledged either: the identical request after a commit presents the superseded
+    credential and is `credential_outdated`, with no authentication exception (L16). Its lost answer comes back only
+    through rotation recovery (§9.4), a separate read with its own proof;
   - a refused acknowledgement does not establish that an earlier request failed to commit (above).
 - **Exact record targeting [POLICY, 2026-12-12].** A destructive operation names the exact record it changes by its
   immutable id, never a record found by name:
@@ -804,7 +903,7 @@ bodies, user-agent strings or any other personal information the event does not 
   | suspension | the expected identity generation (`gen`) |
   | reinstatement | the exact `suspension_id` |
   | permanent self-revocation | the expected credential version (its credential's) and the expected identity generation (`gen`) |
-  | rotation (008D.3) | the expected credential version (its credential's) and the expected identity generation (`gen`), §9.4 |
+  | rotation (built in 008D.3) | the expected credential version (its credential's) and the expected identity generation (`gen`), §9.4 |
 
   - A mismatched expected generation or revision is `state_changed`.
   - The expected-state check applies to a new mutation only, never to the acknowledgement of a committed one. A
@@ -845,8 +944,12 @@ bodies, user-agent strings or any other personal information the event does not 
   | `suspendIdentity` | `rid`, `reason`, `gen`, `nonce` |
   | `reinstateIdentity` | `rid`, `suspension_id`, `nonce` |
   | `revokeIdentity` | `tv`, `gen`, `nonce`. It names no target: a request with a `rid`, the caller's own included, is refused, never read as the caller's |
+  | `rotateCredential` (008D.3) | `tv`, `gen`, `commitment`, `nonce`. It names no target either |
+  | `recoverRotation` (008D.3) | `recovery` |
 
-  Every later coordination operation follows the rule, 008D.3's rotation and rotation recovery included. The
+  [008D.3] The check is one shared module, `coord-fields.js` (`exactly(input, names)`), which the five 008D.2
+  operations and the two of 008D.3 import; the identical local copies are gone, and the behaviour is unchanged (tests
+  RS15, SU15, RV14, RO4, RO11, RO17). Every later coordination operation follows the rule. The
   operation libraries built before 008D.2 are not retrofitted, and they ignore fields they do not name: bootstrap
   issuance, cancellation and redemption, enrollment and its recovery, steward and operator code issuance and
   cancellation, role-code issuance and redemption, revocation and renunciation. Before any of them is on a route,
@@ -921,9 +1024,9 @@ ASCII(domain) || 0x00 || for each field, in order: uint32 big-endian (UTF-8 byte
   authority, single use of a code, once-only initialization, and the last-steward guard.
 - node:sqlite is the only local test store for now (Task 007 decision D6), and its results are labelled as
   node:sqlite evidence. Atomicity in production needs P2 [VERIFY].
-- Not yet available to rely on: the version, review, decision and shared transaction interfaces (§1.3), rotation
-  replay (§9.4), recovery (§7), and the Gazette and Geroprotectors capabilities (DOMAIN). Request identity and the
-  protected change (§10.1) exist locally since 008C.1.
+- Not yet available to rely on: the version, review, decision and shared transaction interfaces (§1.3), recovery
+  (§7), and the Gazette and Geroprotectors capabilities (DOMAIN). Request identity and the protected change (§10.1)
+  exist locally since 008C.1, and rotation recovery (§9.4) since 008D.3, as an operation library on no route.
 
 ## 12. Consolidation 06 identity endpoints, as this contract changes them
 
@@ -1050,6 +1153,14 @@ WebCrypto, one call at a time, with competing removals interleaved sequentially;
 of them is on a route. Their strict request-field check (§10.1) is plain JavaScript over objects built in Node's
 tests; that a Workers request body parses into the same plain objects is checked with the endpoints.
 
+[008D.3] Rotation and its recovery rely on nothing beyond that list either, and their evidence is the same: node:sqlite
+and Node's WebCrypto, one call at a time, competing rotations interleaved sequentially. D1 must still confirm, for
+them in particular, that a batch aborted at any statement leaves nothing (P1), that two rotations racing from one
+credential commit at most one (P2), and that `unixepoch()` in the recovery read is the service clock the window
+assumes. [008D.3 final review] The key binding (§3.3) is plain JavaScript (`WeakMap`) and WebCrypto HMAC, shown on
+Node only. It needs nothing of the platform beyond what the credential check already needs, but it is not verified
+on workerd either.
+
 ## 16. Other superseded parts of the Consolidation 06 proposal
 
 | Consolidation 06 | Now |
@@ -1094,7 +1205,7 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O8 | who grants the executor role, and the executor endpoints | kind stewards, decided with the executor endpoints | none of the above (the executor endpoints only) | the executor proposal |
 | O9 | which operations a restriction covers, the form of its reason, and its duration | **Decided (D7):** every kind-scoped read and change in the kind (§3.2); a reason code from a fixed list (the lists decided 2026-12-12, §3.2); in force until lifted. Restricting and lifting are 008D, local since 008D.2 | — | — |
 | O10 | the operator's mechanism for suspension and reinstatement, and the separately authorized and reviewed recovery procedure | **Mechanism decided (L7, §9.1):** the `OPERATOR` principal and `COORD_OPERATOR_SECRET`, in place since 008D.1; suspension and reinstatement local since 008D.2, on no route. The runbook is still required: authorization and its record, the checks before acting, when the secret is set and removed, finding a suspension's id, and the compromised-credential limitation (L11) | PA | before production activation |
-| O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3) and for rotation (L8, L9, L13, 2026-12-12; §9.4).** Rotation is built in 008D.3 | — | — |
+| O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3) and for rotation (L8, L9, L13, L16, 2026-12-12; refined 2026-12-13; §9.4).** Both built locally (008C.2, 008D.3), on no route | — | — |
 | O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | **Decided (D2, D5, §9.5)** | — | — |
 | O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | **Event ids decided (D10, §10).** Visibility, export and retention stay OPEN | PA (export and retention); audit reads need the visibility policy | before any audit read; before production |
 | O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements. Failure throttles stay OPEN for the endpoint stage | PA | the endpoint proposal |
@@ -1230,3 +1341,35 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | No authentication exception to acknowledge a permanent self-revocation (L16) | §9.4, §10.1 |
 | Strict request fields: each of the five operations accepts exactly its fields and refuses a missing or unexpected field, and any other input, as `bad_request` before any store call (the operator's after its authentication). Required of every later operation; the earlier operation libraries are reviewed against it before their endpoints | §10.1; relay/README.md (008D.2) |
 | Correction made in the review: `revokeIdentity` ignored an unexpected `rid` and revoked the caller. It now refuses the request | §10.1 |
+
+**Decisions for 008D.3 (task approval, 2026-12-13).** Rotation and its recovery as approved before implementation;
+the implementation was approved on its final review (below).
+
+| Decision | Recorded in |
+|---|---|
+| `rotateCredential(db, env, cred, {tv, gen, commitment, nonce})` with exactly those fields: the caller's own current credential at identity scope, active, the exact schema, `tv` its credential's and the stored version, `gen` the stored generation, an independent commitment on no other event and never the request nonce's; `tv`, `gen` and the commitment in the fingerprint | §9.1, §10.1; relay/README.md (008D.3) |
+| The replacement minted for `tv + 1`, from the research secret, before anything is sent; released only when this attempt's event is exactly the rotation intended, a discrepancy being `coord_inconsistent` | §3.3, §9.1 |
+| One protected change: the `rotate` event, then the version step tied to it by migration 0004; generation, status, codes, grants and restrictions untouched; the previous credential refused by every ordinary operation from the commit | §9.1 |
+| No acknowledgement of a rotation and no authentication exception: the identical request after the commit is `credential_outdated` | §9.4, §10.1 |
+| `recoverRotation(db, env, cred, {recovery})` with exactly that field: the superseded credential, read through `credentialOf()` used by recovery alone; one read; the eligibility of §9.4; `{ok, tv, credential}`; `recovery_unavailable` for every ineligible request; nothing written | §3.3, §9.4 |
+| A suspension ends an earlier rotation recovery for good, even reinstated inside the window and in the same second; a revocation and a later rotation end it; a kind restriction does not | §9.4 |
+| Global commitment uniqueness across enrollment and rotation, and the commitment of the request nonce refused | §9.4 |
+| Unknown outcomes: recovery first, then the identical request; never a new nonce; the client keeps both nonces durably before sending | §9.4 |
+| The strict-field check consolidated into `coord-fields.js`, behaviour unchanged, and applied to rotation and its recovery | §10.1 |
+
+**Final review of 008D.3 (2026-12-13).** The implementation was approved, subject to two corrections made in the
+review.
+
+| Decision | Recorded in |
+|---|---|
+| Rotation at `TV_MAX` refused as `bad_request`, before the store | §9.1; relay/README.md (008D.3) |
+| A `replayed` rotation outcome treated as `coord_inconsistent`, with no credential released | §9.1; relay/README.md (008D.3) |
+| The event's action and commitment verified by the pre-commit post-condition, inside the transaction | §9.1; relay/README.md (008D.3) |
+| The expected generation checked in both the guard and the post-condition | §9.1, §10.1 |
+| The shared `coord-fields.js`, and the existing strict-field semantics | §10.1 |
+| The limited disclosure that a commitment is taken (`commitment_reused`), to an authenticated eligible caller only, subject to endpoint throttling (O14) | §9.4 |
+| The existing internal error codes, and the status table at the head of this contract | Status; §10.1 |
+| Correction: the key that mints a replacement must be the key that authenticated the credential, for rotation and its recovery alike (`successorMinter()`; a private, in-memory signature binding; `unauthorized` otherwise, before any store call) | §3.3, §9.1, §9.4; relay/README.md (008D.3) |
+| Correction: the version-moved variants of the suspension, reinstatement and self-revocation tests used an unqualified, ambiguous `tv`, so they failed as SQL and never reached the post-condition. Qualified now, and each asserts the post-condition's own abort. A mutant whose SQL does not compile is not counted as evidence that a rule is tested | relay/README.md (008D.2, 008D.3) |
+| Kept: the remaining limitations of §9.4 (bearer credentials without expiry; a stolen current credential acts identity-wide; an intercepted recovery request discloses the replacement; reinstatement restores a stolen credential; no general credential recovery; clock rollback; a restore can resurrect invalidated credentials and codes) | §9.4, §15 |
+| Kept: the endpoint readiness items for rotation and recovery, the operator runbook (O10), primary-database reads, endpoint throttling (O14), the restore review and platform verification (P1, P2, P5); the review of the 008C operation libraries against the strict-field rule before their endpoints; the flaky wall-clock rate-limit test deferred | §10.1, §15; relay/README.md |

@@ -123,6 +123,17 @@ const losing = (d1) => ({ prepare: (s) => d1.prepare(s), batch: async (l) => { a
 const unsent = (d1) => ({ prepare: (s) => d1.prepare(s), batch: async () => { throw new Error('unreachable'); } });
 const late = (d1, first) => ({ prepare: (s) => d1.prepare(s), batch: async (l) => { await first(); return d1.batch(l); } });
 const rewriting = (d1, change) => ({ prepare: (s) => d1.prepare(change(s)), batch: (l) => d1.batch(l) });
+// rewriting, keeping the store's own message and the statement it stopped at when the batch aborts (the runner answers
+// every abort as outcome_unknown): so a variant shows the rule that refused it, never an SQL error.
+const recording = (d1, change, seen) => ({ prepare: (s) => d1.prepare(change(s)), batch: async (l) => {
+  let at = 0;
+  d1.control.between = (j) => { at = j; };
+  try { return await d1.batch(l); } catch (e) { seen.push({ message: e.message, last: at === l.length - 1 }); throw e; } finally {
+    d1.control.between = null;
+  }
+} });
+// The runner's post-conditions refused it: the abort message of coord_assert, at the batch's last statement.
+const POST_REFUSED = Object.freeze([{ message: 'coord_assert: a pre-commit invariant failed', last: true }]);
 const inGuard = (change) => (s) => (/^(INSERT INTO coord_events|SELECT)\b/.test(s) ? change(s) : s);
 
 function fixDraw(n) {
@@ -583,24 +594,36 @@ test('SU12 suspend and reinstate: void counts are exact, and the status, generat
   // abort each, including a transition that leaves the generation or moves the version.
   d1.raw.exec('DROP TRIGGER coord_code_voids_insert_matches; DROP TRIGGER coord_suspensions_insert_matches; '
     + 'DROP TRIGGER coord_identities_transition; DROP TRIGGER coord_suspensions_end_matches');
+  // The version moved by one, so 0002's step rule allows it. Qualified: in UPDATE ... FROM an unqualified tv is ambiguous
+  // (coord_events has one), an SQL error that stops the batch before any rule is reached.
+  const moved = (to) => (s) => s.replace(`SET status = '${to}', gen = ev.gen`, `SET status = '${to}', gen = ev.gen, tv = coord_identities.tv + 1`);
   for (const [why, edit] of [...variants,
     ['both short alike', (s) => shorter(s).replace(guardCount, '(SELECT count(*) - 1 FROM coord_voidable WHERE rid = $1 AND kind IS NULL)')],
     ['the generation left', (s) => s.replace("SET status = 'suspended', gen = ev.gen", "SET status = 'suspended'")],
     ['the generation twice', (s) => s.replace("SET status = 'suspended', gen = ev.gen", "SET status = 'suspended', gen = ev.gen + 1")],
-    ['the version moved', (s) => s.replace("SET status = 'suspended', gen = ev.gen", "SET status = 'suspended', gen = ev.gen, tv = tv + 1")],
+    ['the version moved', moved('suspended')],
     ['another status', (s) => s.replace("SET status = 'suspended', gen = ev.gen", "SET status = 'revoked', gen = ev.gen")],
     ['another reason recorded', (s) => s.replace(/ev\.subject, \?\d+, ev\.at, ev\.id/, "ev.subject, 'other', ev.at, ev.id")],
     ['another time recorded', (s) => s.replace(/ev\.subject, (\?\d+), ev\.at, ev\.id/, 'ev.subject, $1, ev.at + 1, ev.id')]]) {
     await unchanged(d1, () => run(edit), UNKNOWN, undefined, `runner: ${why}`);
   }
+  // The moved version, valid SQL, reaches the post-condition, which refuses it.
+  const seen = [];
+  await unchanged(d1, () => suspendIdentity(recording(d1, moved('suspended'), seen), ENV, OS, { rid: C, reason: 'security', gen: 0,
+    nonce: nonce() }), UNKNOWN, undefined, 'runner: the version moved, its reason');
+  assert.deepEqual(seen, POST_REFUSED);
   const out = await applied(run((s) => s));
   assert.equal(count(d1, 'coord_code_voids'), 3);
   const back = (edit) => reinstateIdentity(rewriting(d1, edit), ENV, OS, { rid: C, suspension_id: out.suspension_id, nonce: nonce() });
   for (const [why, edit] of [['the generation left', (s) => s.replace("SET status = 'active', gen = ev.gen", "SET status = 'active'")],
-    ['the version moved', (s) => s.replace("SET status = 'active', gen = ev.gen", "SET status = 'active', gen = ev.gen, tv = tv + 1")],
+    ['the version moved', moved('active')],
     ['the record left live', (s) => s.replace('SET reinstated_at = ev.at, reinstate_event = ev.id', 'SET reason = reason')]]) {
     await unchanged(d1, () => back(edit), UNKNOWN, undefined, `reinstate: ${why}`);
   }
+  const back2 = [];
+  await unchanged(d1, () => reinstateIdentity(recording(d1, moved('active'), back2), ENV, OS, { rid: C, suspension_id: out.suspension_id,
+    nonce: nonce() }), UNKNOWN, undefined, 'reinstate: the version moved, its reason');
+  assert.deepEqual(back2, POST_REFUSED);
   assert.equal((await back((s) => s)).internal.outcome, 'applied');
   assert.deepEqual(ident(d1, C), { tv: 1, gen: 2, status: 'active' });
 });
@@ -634,7 +657,7 @@ test('SU14 coord-suspend.js: its imports, the operator alone, its two actions, i
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const text = source('coord-suspend.js');
   assert.deepEqual([...text.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(), ['config.js', 'coord-authority.js',
-    'coord-codes.js', 'coord-ids.js', 'coord-keys.js', 'coord-op.js', 'coord-voids.js']); // no research credential
+    'coord-codes.js', 'coord-fields.js', 'coord-ids.js', 'coord-keys.js', 'coord-op.js', 'coord-voids.js']); // no research credential
   assert.doesNotMatch(text, /console\.|\bfetch\(|RELAY_KV|headers\.get|\bbearer\(|Date\.now|RESEARCH_TOKEN_SECRET|plsr1|COORD_BOOTSTRAP_SECRET/);
   assert.doesNotMatch(text, /\bOR\s+(IGNORE|REPLACE)\b|ON\s+CONFLICT|\bREPLACE\s+INTO/i);
   assert.doesNotMatch(text, /unixepoch\(|\b(datetime|julianday|strftime|date|time)\(|CURRENT_(TIME|DATE|TIMESTAMP)/i);

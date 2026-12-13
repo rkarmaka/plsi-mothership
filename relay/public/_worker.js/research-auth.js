@@ -1,5 +1,7 @@
 // Research credentials (contracts/COORD.md §3): the plsr1 bearer check, the read-time identity check, the actor check
-// that a protected change puts in its guard, and the minter that enrollment and its recovery use (coord-enroll.js).
+// that a protected change puts in its guard, the minter that enrollment and its recovery use (coord-enroll.js), the
+// minter of a credential's successor that rotation and its recovery use (coord-rotate.js), and the one accessor of a
+// credential's own fields, for rotation recovery alone.
 // No route uses it yet. Nothing here creates an identity, writes the store or logs. It shares no secret, token code or
 // revocation list with WIRE (tokens.js), and no refusal names a handle, research id, restriction reason, token, secret
 // or store message.
@@ -50,24 +52,32 @@ async function sign(key, msg) {
   return b64url(new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(msg))));
 }
 
+// mint(rid, tv) with this key: the token credential() accepts for (rid, tv). A TypeError for a rid or tv outside the
+// credential's formats; throws when the crypto implementation fails.
+const minterWith = (key) => async (rid, tv) => {
+  const payload = `${rid}:${tv}`;
+  if (typeof rid !== 'string' || !Number.isSafeInteger(tv) || tv > TV_MAX || !PAYLOAD.test(payload)) {
+    throw new TypeError('a research id and a credential version');
+  }
+  return `plsr1.${b64url(enc.encode(payload))}.${await sign(key, `v1r:${payload}`)}`;
+};
+
 // The minter of research credentials, or null when RESEARCH_TOKEN_SECRET is missing, malformed or reused: a frozen
 // mint(rid, tv) that returns the token credential() accepts for (rid, tv). Nothing is stored: a credential is a
-// function of (rid, tv) and the secret, so it can be derived again (COORD §3.3, §9.4). Only enrollment and its
-// recovery mint, at version 1; rotation (008D) has no minter yet. Throws when the crypto implementation fails, here or
-// in mint(); mint() throws a TypeError for a rid or tv outside the credential's formats.
+// function of (rid, tv) and the secret, so it can be derived again (COORD §3.3, §9.4). For enrollment and its recovery,
+// which mint version 1 and present no credential; a rotation and its recovery mint through successorMinter() alone.
+// Throws when the crypto implementation fails, here or in mint(); mint() throws a TypeError for a rid or tv outside
+// the credential's formats.
 export async function credentialMinter(env) {
   const key = await coordKey(env, 'RESEARCH_TOKEN_SECRET');
-  if (!key) return null;
-  return Object.freeze(async (rid, tv) => {
-    const payload = `${rid}:${tv}`;
-    if (typeof rid !== 'string' || !Number.isSafeInteger(tv) || tv > TV_MAX || !PAYLOAD.test(payload)) {
-      throw new TypeError('a research id and a credential version');
-    }
-    return `plsr1.${b64url(enc.encode(payload))}.${await sign(key, `v1r:${payload}`)}`;
-  });
+  return key ? Object.freeze(minterWith(key)) : null;
 }
 
 const CREDENTIALS = new WeakSet(); // only credential() adds to it
+// Each credential's own signature, as its token carried it, for successorMinter() alone; only credential() adds to it.
+// Held in memory with the credential and gone with it: never exported, stored, logged, answered or put in an event or
+// a fingerprint, and credentialOf() does not return it.
+const SIGNATURES = new WeakMap();
 
 // The request's research credential as a frozen {rid, tv}, or an error Response. The signature alone: it never reads
 // the store, so a forged or malformed token learns nothing about any identity. 503 coord_not_configured (the secret
@@ -88,12 +98,42 @@ export async function credential(request, env) {
   if (!same(parts[2], expected)) return fail('unauthorized', 401);
   const cred = Object.freeze({ rid: payload[1], tv: Number(payload[2]) });
   CREDENTIALS.add(cred);
+  SIGNATURES.set(cred, parts[2]);
   return cred;
 }
 
 function branded(cred) {
   if (!CREDENTIALS.has(cred)) throw new TypeError('a credential from credential() is required');
   return cred;
+}
+
+// The research id and version of a credential from credential(), as a new frozen {rid, tv}; a TypeError for anything
+// else, so no object a caller builds passes. For rotation recovery alone (coord-rotate.js; COORD §9.4), which accepts
+// the credential its rotation superseded: credential() checked only the signature, and the recovery's one read checks
+// that the rotation to the next version committed and is still current. It authorizes nothing: every other operation
+// authenticates through actorCheck() or identity(), which require the stored version, and nothing else imports it.
+export function credentialOf(cred) {
+  const { rid, tv } = branded(cred);
+  return Object.freeze({ rid, tv });
+}
+
+// The minter of the one credential that may follow a credential from credential(): its research id at the next version,
+// for rotation and its recovery alone (coord-rotate.js). It mints with env's RESEARCH_TOKEN_SECRET, and only when the
+// credential's own signature verifies under that same key, so a credential authenticated with one secret never yields
+// a successor signed with another, whatever env the caller passes (008D.3 final review). Keys are compared as HMAC
+// uses them, as coordKey() compares secrets: two secrets HMAC treats as one key are one key. Returns a frozen async
+// mint(), taking nothing, or why not: 'coord_not_configured' (the secret is missing, malformed or reused) or
+// 'unauthorized' (the credential does not verify under it, as credential() would answer it with this env). Nothing of
+// the key or the signature leaves. A TypeError for anything not from credential(); throws when the crypto
+// implementation fails, here or in mint(), and mint() throws a TypeError for a credential at TV_MAX (no successor).
+export async function successorMinter(env, cred) {
+  const { rid, tv } = branded(cred);
+  const key = await coordKey(env, 'RESEARCH_TOKEN_SECRET');
+  if (!key) return 'coord_not_configured';
+  const signature = SIGNATURES.get(cred);
+  if (typeof signature !== 'string' || !same(signature, await sign(key, `v1r:${rid}:${tv}`))) return 'unauthorized';
+  const mint = minterWith(key);
+  return Object.freeze(() => mint(rid, tv + 1));
 }
 
 // The operation's scope, explicit: {scope: 'identity'} (the whole identity; kind restrictions do not apply) -> null,

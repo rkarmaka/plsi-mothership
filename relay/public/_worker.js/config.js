@@ -7,8 +7,9 @@ export const MAX = { form: 4 * 1024, relay: 256 * 1024, intake: 8 * 1024, ack: 4
   inviteIds: 100, tokenDays: 366 };
 export const LIMITS = { install: 10, professional: 30, forward: 200, ack: 60, join: 20, pro: 20, enroll: 40 };
 
-// COORD (contracts/COORD.md §3.2, §8.2, §9.4; D7, D11): code lifetimes, the enrollment recovery window, the initial
-// issuance quotas, and the reason codes. The quotas are initial policy, not scientific rules: they may change without a migration.
+// COORD (contracts/COORD.md §3.2, §8.2, §9.4; D7, D11): code lifetimes, the recovery window of enrollment and of
+// rotation (900 seconds from the commit, never extended), the initial issuance quotas, and the reason codes. The
+// quotas are initial policy, not scientific rules: they may change without a migration.
 // migrations/0003 caps each code type at its lifetime here; a longer lifetime needs a migration too.
 export const COORD = Object.freeze({
   ttl: Object.freeze({ enrollment: 7 * DAY, role: 72 * HOUR, bootstrap: 24 * HOUR }),

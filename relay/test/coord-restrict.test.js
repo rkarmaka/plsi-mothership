@@ -703,7 +703,7 @@ test('RS14 coord-restrict.js: its imports, credential only, its two actions, no 
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const text = source('coord-restrict.js');
   assert.deepEqual([...text.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(), ['config.js', 'coord-authority.js',
-    'coord-codes.js', 'coord-ids.js', 'coord-op.js', 'coord-voids.js', 'research-auth.js']);
+    'coord-codes.js', 'coord-fields.js', 'coord-ids.js', 'coord-op.js', 'coord-voids.js', 'research-auth.js']);
   assert.doesNotMatch(text, /console\.|\bfetch\(|RELAY_KV|headers\.get|\bbearer\(|Date\.now|RESEARCH_TOKEN_SECRET|plsr1|COORD_\w+_SECRET/);
   assert.doesNotMatch(text, /\bOR\s+(IGNORE|REPLACE)\b|ON\s+CONFLICT|\bREPLACE\s+INTO/i);
   assert.doesNotMatch(text, /unixepoch\(|\b(datetime|julianday|strftime|date|time)\(|CURRENT_(TIME|DATE|TIMESTAMP)/i);

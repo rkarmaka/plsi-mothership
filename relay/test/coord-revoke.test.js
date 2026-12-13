@@ -111,6 +111,17 @@ const losing = (d1) => ({ prepare: (s) => d1.prepare(s), batch: async (l) => { a
 const unsent = (d1) => ({ prepare: (s) => d1.prepare(s), batch: async () => { throw new Error('unreachable'); } });
 const late = (d1, first) => ({ prepare: (s) => d1.prepare(s), batch: async (l) => { await first(); return d1.batch(l); } });
 const rewriting = (d1, change) => ({ prepare: (s) => d1.prepare(change(s)), batch: (l) => d1.batch(l) });
+// rewriting, keeping the store's own message and the statement it stopped at when the batch aborts (the runner answers
+// every abort as outcome_unknown): so a variant shows the rule that refused it, never an SQL error.
+const recording = (d1, change, seen) => ({ prepare: (s) => d1.prepare(change(s)), batch: async (l) => {
+  let at = 0;
+  d1.control.between = (j) => { at = j; };
+  try { return await d1.batch(l); } catch (e) { seen.push({ message: e.message, last: at === l.length - 1 }); throw e; } finally {
+    d1.control.between = null;
+  }
+} });
+// The runner's post-conditions refused it: the abort message of coord_assert, at the batch's last statement.
+const POST_REFUSED = Object.freeze([{ message: 'coord_assert: a pre-commit invariant failed', last: true }]);
 const inGuard = (change) => (s) => (/^(INSERT INTO coord_events|SELECT)\b/.test(s) ? change(s) : s);
 
 async function unchanged(d1, run, expected, calls, why) {
@@ -388,13 +399,21 @@ test('RV9 self-revocation: the void count is exact, and the status, generation a
   for (const [why, edit] of variants) await unchanged(d1, () => run(edit), UNKNOWN, undefined, why);
   d1.raw.exec('DROP TRIGGER coord_code_voids_insert_matches; DROP TRIGGER coord_identities_transition; '
     + 'DROP TRIGGER coord_identities_revoked_final');
+  // The version moved by one, so 0002's step rule allows it. Qualified: in UPDATE ... FROM an unqualified tv is ambiguous
+  // (coord_events has one), an SQL error that stops the batch before any rule is reached.
+  const moved = (s) => s.replace("SET status = 'revoked', gen = ev.gen", "SET status = 'revoked', gen = ev.gen, tv = coord_identities.tv + 1");
   for (const [why, edit] of [...variants,
     ['both short alike', (s) => shorter(s).replace(guardCount, '(SELECT count(*) - 1 FROM coord_voidable WHERE rid = $1 AND kind IS NULL)')],
     ['the generation left', (s) => s.replace("SET status = 'revoked', gen = ev.gen", "SET status = 'revoked'")],
-    ['the version moved', (s) => s.replace("SET status = 'revoked', gen = ev.gen", "SET status = 'revoked', gen = ev.gen, tv = tv + 1")],
+    ['the version moved', moved],
     ['another status', (s) => s.replace("SET status = 'revoked', gen = ev.gen", "SET status = 'suspended', gen = ev.gen")]]) {
     await unchanged(d1, () => run(edit), UNKNOWN, undefined, `runner: ${why}`);
   }
+  // The moved version, valid SQL, reaches the post-condition, which refuses it.
+  const seen = [];
+  await unchanged(d1, async () => revokeIdentity(recording(d1, moved, seen), await cred(C), { tv: 1, gen: 0, nonce: nonce() }), UNKNOWN,
+    undefined, 'runner: the version moved, its reason');
+  assert.deepEqual(seen, POST_REFUSED);
   assert.equal((await run((s) => s)).internal.outcome, 'applied');
   assert.equal(count(d1, 'coord_code_voids'), 3);
 });
@@ -463,7 +482,7 @@ test('RV13 coord-revoke.js: its imports, credential only, its one action, no tar
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const text = source('coord-revoke.js');
   assert.deepEqual([...text.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(), ['coord-authority.js', 'coord-codes.js',
-    'coord-op.js', 'coord-voids.js', 'research-auth.js']);
+    'coord-fields.js', 'coord-op.js', 'coord-voids.js', 'research-auth.js']);
   assert.doesNotMatch(text, /console\.|\bfetch\(|RELAY_KV|headers\.get|\bbearer\(|Date\.now|RESEARCH_TOKEN_SECRET|plsr1|COORD_\w+_SECRET/);
   assert.doesNotMatch(text, /\bOR\s+(IGNORE|REPLACE)\b|ON\s+CONFLICT|\bREPLACE\s+INTO/i);
   assert.doesNotMatch(text, /unixepoch\(|\b(datetime|julianday|strftime|date|time)\(|CURRENT_(TIME|DATE|TIMESTAMP)/i);

@@ -17,6 +17,7 @@
 // refusal, like any refused retry, does not establish that an earlier unresolved request committed (§10.1).
 import { CURRENT, answered, protectedChange } from './coord-op.js';
 import { parseNonce } from './coord-codes.js';
+import { exactly } from './coord-fields.js';
 import { everyKindKeepsSteward, identityGeneration, stewardsKeptAfter } from './coord-authority.js';
 import { VOID_CODES, allVoided, voidCount } from './coord-voids.js';
 import { actorCheck } from './research-auth.js';
@@ -27,14 +28,6 @@ const generation = (n) => Number.isSafeInteger(n) && n >= 0; // §10.1: a safe n
 // The request's fields, all required (§10.1). It names no target: a request that names one is refused, never read as
 // the caller's own.
 const FIELDS = Object.freeze(['tv', 'gen', 'nonce']);
-// Strict fields (§10.1): a plain object whose own properties are exactly `names`, each an enumerable data property. A
-// missing or extra field, a symbol key, an accessor or another form refuses the whole request before a value is read.
-const exactly = (input, names) => input !== null && typeof input === 'object'
-  && [Object.prototype, null].includes(Object.getPrototypeOf(input)) && Reflect.ownKeys(input).length === names.length
-  && names.every((n) => {
-    const d = Object.getOwnPropertyDescriptor(input, n);
-    return d?.enumerable === true && 'value' in d;
-  });
 
 // After the voids: the identity's transition from active to revoked, at this event's generation. The credential
 // version is not written, so it is kept.

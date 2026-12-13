@@ -194,12 +194,13 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
   assert.deepEqual(authImports.sort(), ['coord-authority.js', 'coord-keys.js', 'coord-store.js', 'coord.js', 'http.js', 'sign.js']);
   assert.doesNotMatch(auth, /console\.|\bfetch\(|RELAY_KV|[`'"]revoked:|\bhmac\(|unb64url/);
   // On no route yet. Only these COORD modules name the research credential: coord-keys.js checks its secret,
-  // coord-op.js imports the actor check, the 008C.2, 008C.3 and 008D.2 credential operations import the actor check or
-  // the minter. None of them is reachable from index.js, and only research-auth.js and coord-keys.js name the secret or
-  // the token format. coord-voids.js (008D.1), coord-authority.js and the operator's coord-suspend.js (008D.2), which
-  // never touches a research credential, are off every route too.
+  // coord-op.js imports the actor check, the 008C.2, 008C.3, 008D.2 and 008D.3 credential operations import the actor
+  // check or the minter (and rotation recovery the accessor credentialOf, test RO16). None of them is reachable from
+  // index.js, and only research-auth.js and coord-keys.js name the secret or the token format. coord-voids.js (008D.1),
+  // coord-authority.js, the operator's coord-suspend.js (008D.2), which never touches a research credential, and the
+  // shared strict-field check coord-fields.js (008D.3) are off every route too.
   const operations = ['coord-bootstrap.js', 'coord-issue.js', 'coord-enroll.js', 'coord-roles.js', 'coord-restrict.js',
-    'coord-revoke.js'];
+    'coord-revoke.js', 'coord-rotate.js'];
   const users = ['research-auth.js', 'coord-keys.js', 'coord-op.js', ...operations];
   for (const f of readdirSync(dir).filter((x) => !users.includes(x))) {
     assert.doesNotMatch(source(f), /research-auth|RESEARCH_TOKEN_SECRET|plsr1/, f);
@@ -214,7 +215,9 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
     for (const m of source(f).matchAll(/\bfrom\s+['"]\.\/([\w.-]+\.js)['"]/g)) todo.push(m[1]);
   }
   assert.ok(reached.has('coord.js') && reached.has('coord-store.js')); // the walk follows the real graph
-  for (const f of [...users, 'coord-voids.js', 'coord-authority.js', 'coord-suspend.js']) assert.ok(!reached.has(f), f);
+  for (const f of [...users, 'coord-voids.js', 'coord-authority.js', 'coord-suspend.js', 'coord-fields.js']) {
+    assert.ok(!reached.has(f), f);
+  }
   // The operator's secret (008D.1) is named only where it is checked and by the one module whose operations present it
   // (008D.2), which no route reaches.
   for (const f of readdirSync(dir)) {

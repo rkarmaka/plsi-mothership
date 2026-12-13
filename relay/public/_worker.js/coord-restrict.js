@@ -23,6 +23,7 @@
 import { COORD } from './config.js';
 import { CURRENT, answered, protectedChange } from './coord-op.js';
 import { parseNonce } from './coord-codes.js';
+import { exactly } from './coord-fields.js';
 import { isId, newId } from './coord-ids.js';
 import { holdsRole, restrictedIn, restrictionRevision, stewardRemains } from './coord-authority.js';
 import { VOID_CODES, allVoided, voidCount } from './coord-voids.js';
@@ -37,14 +38,6 @@ const refusal = (error) => answered({ ok: false, outcome: 'refused', error });
 // Each request's fields, all required (§10.1).
 const FIELDS = Object.freeze({ restrict: Object.freeze(['kind', 'rid', 'reason', 'rev', 'nonce']),
   lift: Object.freeze(['kind', 'rid', 'restriction_id', 'nonce']) });
-// Strict fields (§10.1): a plain object whose own properties are exactly `names`, each an enumerable data property. A
-// missing or extra field, a symbol key, an accessor or another form refuses the whole request before a value is read.
-const exactly = (input, names) => input !== null && typeof input === 'object'
-  && [Object.prototype, null].includes(Object.getPrototypeOf(input)) && Reflect.ownKeys(input).length === names.length
-  && names.every((n) => {
-    const d = Object.getOwnPropertyDescriptor(input, n);
-    return d?.enumerable === true && 'value' in d;
-  });
 
 // The external answer: on success, replay and the record the event names (a replay's is the original); else the error.
 const done = (result) => answered(result, result.ok ? { replay: result.outcome === 'replayed', kind: result.event.kind,
