@@ -6,8 +6,9 @@
 // initializations a voided code never makes (IR15).
 // Kinds kind_a to kind_e are synthetic, registered by these tests only; secrets, ids and handles are synthetic.
 // restrictSpec, suspendSpec and revokeSpec are test scaffolding: 008D-shaped changes built from the 008D.1
-// infrastructure, as 008D.2's operations will be. They are not those operations, and their refusal codes
-// (state_changed and the others) are placeholders until 008D.2 decides them. The fixture writers (coord-states.js)
+// infrastructure, as 008D.2's operations are. They are not those operations (coord-restrict.js, coord-suspend.js,
+// coord-revoke.js, tested in their own suites); the refusal codes they use (state_changed and the others) are the
+// ones the 008D.2 final review approved. The fixture writers (coord-states.js)
 // skip the operations' guards; a test that builds a state an operation would refuse, or drops a rule, says so.
 // Evidence: node:sqlite and Node's WebCrypto, one call at a time. Nothing here ran on D1 or workerd, and no test shows
 // behaviour under concurrent batches: competing changes are interleaved sequentially.

@@ -133,6 +133,25 @@ is.
 Every change of status, credential version or generation is tied to the one event that produced it (relay/README.md).
 The operations that restrict, lift, suspend, reinstate and revoke are 008D.2; rotation is 008D.3.
 
+[008D.2, 2026-12-12] Those five operations exist locally, on no route (`coord-restrict.js`, `coord-suspend.js`,
+`coord-revoke.js`; relay/README.md). Reasons come from fixed lists (D7; contents decided 2026-12-12), kept in
+`relay/public/_worker.js/config.js` and changeable without a migration while each code keeps the `[a-z_]{1,32}` format:
+- a restriction: `conduct`, `security`, `inactive`, `error`, `other`;
+- a suspension: `security`, `conduct`, `legal`, `holder_request`, `other`.
+
+A malformed reason is `bad_request`; a well-formed one not on the operation's list is `reason_unsupported`. A reason is
+stored on its record only, never on an event or in an answer.
+
+[POLICY, 008D.2 final review, 2026-12-13] An effective steward of the kind may lift a restriction whatever the status
+of its subject, a permanently revoked identity included. Lifting one restores nothing a revocation ended: the identity
+stays `revoked` at the same generation and credential version, every credential version stays refused, its grants
+still count nowhere (the effective-authority view requires `active`), its voided codes stay void, and enrollment
+recovery stays unavailable (test RV15). Revoked stays final.
+
+Deferred integrity hardening: `coord_identities.created_at` has no rule that keeps it fixed. Application SQL never
+writes it after enrollment, and enrollment recovery compares it with the enrollment event, so a change fails closed.
+Making it immutable needs its own migration; 0004 is not reopened for it.
+
 ### 3.3 Credential [DIRECTION]
 
 ```
@@ -263,7 +282,8 @@ redeemer restricted in that kind, are refused without spending the code.
 - suspension, restriction and permanent revocation of the issuer must keep its affected outstanding codes from ever
   becoming usable again, even after the suspension or restriction is lifted. [008D.1] Such a change voids those codes
   in its own transaction (`coord_code_voids`) and is recorded only once it has. A void is permanent, and a voided
-  code never redeems. The operations themselves are 008D.2.
+  code never redeems. The operations themselves are 008D.2. [008D.2] Each voids exactly that set through the one
+  definition, on no route yet.
 
 [POLICY, 008D review, 2026-12-12] Voids (L1, L2, L3, L18):
 
@@ -344,7 +364,9 @@ effective-authority view inside the change's transaction and checked again by a 
 grant (§10.1); the guard applies to that grant unchanged. Permanent revocation,
 suspension and restriction are 008D. Concurrent removals are shown interleaved sequentially on node:sqlite only (P2).
 
-[008D.1, 2026-12-12] The guards for those three exist (`coord-authority.js`), and their operations are 008D.2:
+[008D.1, 2026-12-12] The guards for those three exist (`coord-authority.js`), and their operations are 008D.2 (local,
+on no route, since 008D.2: restriction keeps the implied guard explicit; suspension and self-revocation guard every
+kind at once):
 - a restriction checks that another effective steward of its kind remains, before and after;
 - a suspension or permanent revocation checks every kind where the identity is an effective steward. Its
   post-condition rebuilds those kinds from facts the change does not alter: a live steward grant and no live
@@ -466,6 +488,9 @@ authenticated by `COORD_OPERATOR_SECRET`. That secret shares no key material wit
 - It is neither `ADMIN_KEY` nor a standing application administrator (§7).
 - The presented secret is checked in constant time before the principal is used.
 - The secret and the principal exist since 008D.1; the operations are 008D.2.
+- [008D.2] `suspendIdentity` and `reinstateIdentity` (`coord-suspend.js`) check the presented secret with the shared
+  constant-time check (`operatorRefusal`) before reading their input. A missing, malformed or shared secret fails closed
+  (`coord_not_configured`), and so does a crypto failure. Neither is on a route or endpoint; no secret is configured.
 
 Suspension and reinstatement keep the identity's grants (L20) and its credential version: neither changes `tv`
 (008D.1 final review, 2026-12-12).
@@ -475,6 +500,10 @@ stolen one included. A reinstated identity's ordinary credential works again, a 
 although every credential recovery opened before the suspension stays invalid for good (§9.4). Reinstatement does
 not rotate the credential and does not make the identity safe again. The person can enroll a new identity, which
 inherits none of the old one's authority or credit (§9.3). The operator's runbook (O10) must say so.
+
+[008D.2] Reinstatement restores the usability of the identity's current ordinary credential, a previously stolen one
+included. It is not compromised-credential recovery. It also restores no ended grant, voided code, enrollment or
+rotation recovery, and no other identity's authority, and it never applies to a revoked identity.
 
 ### 9.2 Deferred [DEFERRED]
 
@@ -586,6 +615,12 @@ recovery accepts the superseded credential in that one operation only; ordinary 
   rotation request left unresolved would then apply as a new rotation after an intervening suspension and
   reinstatement (local experiment, node:sqlite). Like every expected-state check, this one does not apply to the
   acknowledgement of a committed rotation (§10.1).
+- **Required of 008D.3 [008D.2 final review, 2026-12-13]:** rotation binds its credential's current version, the
+  expected generation, an independent recovery commitment and its request nonce. Its recovery requires the exact
+  committed rotation, the replacement version still current, the generation unchanged, an active identity, the exact
+  schema and the original 900-second window. A suspension ends every earlier recovery for good; a kind restriction
+  alone blocks neither rotation nor recovery (L9). Rotation and its recovery accept exactly their fields (strict
+  request fields, §10.1).
 
 **Invalidated-credential exception.** A rotation replay authenticates with the credential that the rotation
 invalidated (version current − 1). This exception covers the replay of a rotation response only. It never authorizes
@@ -718,6 +753,11 @@ bodies, user-agent strings or any other personal information the event does not 
     the role it ended;
   - an issuance, a cancellation or a revocation by a steward also needs the caller's current effective stewardship of
     the kind;
+  - [008D.2] a restriction or a lift needs the caller's current credential, active and unrestricted in the kind, and
+    its current effective stewardship there; a suspension or a reinstatement needs the operator's secret to
+    authenticate now. Their expected-state and record checks do not apply to the acknowledgement;
+  - [008D.2] a permanent self-revocation is never acknowledged: the identical request after a commit is
+    `identity_revoked`, with no authentication exception (L16);
   - a refused acknowledgement does not establish that an earlier request failed to commit (above).
 - **Exact record targeting [POLICY, 2026-12-12].** A destructive operation names the exact record it changes by its
   immutable id, never a record found by name:
@@ -733,7 +773,9 @@ bodies, user-agent strings or any other personal information the event does not 
     committed, and acknowledged from its event, naming the original grant, if it did. The same nonce with another grant
     id is `request_reused` once the original committed;
   - carried forward: 008D, 008E and 008F apply the same rule wherever an operation targets a versioned or replaceable
-    record. This records the requirement only; nothing there is implemented.
+    record. This records the requirement only; nothing there is implemented. [008D.2] Applied locally to the lift
+    (`restriction_id`, `restriction_not_found`) and the reinstatement (`suspension_id`, `suspension_not_found`): each
+    names its exact live record, bound into the fingerprint, and never falls back to the live one.
 - **Expected prior state [POLICY, 008D review (L6 revised), 2026-12-12; infrastructure 008D.1].** A lift or a
   reinstatement names its exact record (`restriction_id`, `suspension_id`). A change that creates a lifecycle record
   names the state it was built against, as a parameter of its fingerprint, and its guard compares it inside the
@@ -782,6 +824,33 @@ bodies, user-agent strings or any other personal information the event does not 
 - **The roles read [POLICY, 2026-12-12].** A caller needs a grant's exact id to end it, so an authorized read of role
   grants must exist before the revocation and renunciation endpoints are exposed. It is not built; who may read which
   grants is decided with it.
+- **Strict request fields [POLICY, 008D.2 final review, 2026-12-13].** An operation accepts exactly its own fields,
+  all required, and refuses anything else whole as `bad_request`, before any store call:
+  - the input is a plain object, as a JSON body parses (its prototype is the plain object prototype, or none), whose
+    own properties are exactly the operation's fields, each an enumerable data property;
+  - so a missing field, an unexpected one (an unknown name, a symbol key, a hidden property, an own `__proto__`), an
+    accessor, an inherited field and any other input (null, a string, an array, a class instance, a map) is refused.
+    Nothing is trimmed, so an unexpected field never reaches a fingerprint, a guard or an effect;
+  - the refusal is the fixed `bad_request`: it names no field and echoes no value;
+  - field-level validation is unchanged and runs after this check;
+  - an operation authenticated by a presented secret (the operator's) checks the secret before it looks at the input
+    at all.
+
+  Applied to the five 008D.2 operations:
+
+  | Operation | Fields |
+  |---|---|
+  | `restrictIdentity` | `kind`, `rid`, `reason`, `rev`, `nonce` |
+  | `liftRestriction` | `kind`, `rid`, `restriction_id`, `nonce` |
+  | `suspendIdentity` | `rid`, `reason`, `gen`, `nonce` |
+  | `reinstateIdentity` | `rid`, `suspension_id`, `nonce` |
+  | `revokeIdentity` | `tv`, `gen`, `nonce`. It names no target: a request with a `rid`, the caller's own included, is refused, never read as the caller's |
+
+  Every later coordination operation follows the rule, 008D.3's rotation and rotation recovery included. The
+  operation libraries built before 008D.2 are not retrofitted, and they ignore fields they do not name: bootstrap
+  issuance, cancellation and redemption, enrollment and its recovery, steward and operator code issuance and
+  cancellation, role-code issuance and redemption, revocation and renunciation. Before any of them is on a route,
+  the endpoint-readiness review checks each against this rule, and either the operation or its endpoint enforces it.
 - **Before commit.** Each effect's row count, post-conditions and the database's integrity rules are checked inside
   the transaction, and a failure rolls all of it back. An effect is an INSERT, UPDATE or DELETE: its assertion reads
   `changes()`, the row count of the last such statement, which a SELECT leaves unchanged. The store reports a
@@ -976,6 +1045,11 @@ Each result goes to `contracts/verification/<gate>.md`, with its date, account t
 - the concurrency of the multi-kind last-steward guards;
 - the void statement's time with full quotas (P5).
 
+[008D.2] The five lifecycle operations rely on nothing beyond that list. Their evidence is node:sqlite and Node's
+WebCrypto, one call at a time, with competing removals interleaved sequentially; P1, P2 and P5 still apply before any
+of them is on a route. Their strict request-field check (§10.1) is plain JavaScript over objects built in Node's
+tests; that a Workers request body parses into the same plain objects is checked with the endpoints.
+
 ## 16. Other superseded parts of the Consolidation 06 proposal
 
 | Consolidation 06 | Now |
@@ -1018,8 +1092,8 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O6 | an enrollment request carrying an invalid or stale credential | **Decided (D6):** any Authorization header is refused, unvalidated (§8.2) | — | — |
 | O7 | a role code for a role already held, or for a restricted or suspended redeemer | **Decided (D4):** refused without spending the code (§4.5) | — | — |
 | O8 | who grants the executor role, and the executor endpoints | kind stewards, decided with the executor endpoints | none of the above (the executor endpoints only) | the executor proposal |
-| O9 | which operations a restriction covers, the form of its reason, and its duration | **Decided (D7):** every kind-scoped read and change in the kind (§3.2); a reason code; in force until lifted. Restricting and lifting are 008D | — | — |
-| O10 | the operator's mechanism for suspension and reinstatement, and the separately authorized and reviewed recovery procedure | **Mechanism decided (L7, §9.1):** the `OPERATOR` principal and `COORD_OPERATOR_SECRET`, in place since 008D.1. The runbook is still required: authorization and its record, the checks before acting, when the secret is set and removed, finding a suspension's id, and the compromised-credential limitation (L11) | PA | before production activation |
+| O9 | which operations a restriction covers, the form of its reason, and its duration | **Decided (D7):** every kind-scoped read and change in the kind (§3.2); a reason code from a fixed list (the lists decided 2026-12-12, §3.2); in force until lifted. Restricting and lifting are 008D, local since 008D.2 | — | — |
+| O10 | the operator's mechanism for suspension and reinstatement, and the separately authorized and reviewed recovery procedure | **Mechanism decided (L7, §9.1):** the `OPERATOR` principal and `COORD_OPERATOR_SECRET`, in place since 008D.1; suspension and reinstatement local since 008D.2, on no route. The runbook is still required: authorization and its record, the checks before acting, when the secret is set and removed, finding a suspension's id, and the compromised-credential limitation (L11) | PA | before production activation |
 | O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3) and for rotation (L8, L9, L13, 2026-12-12; §9.4).** Rotation is built in 008D.3 | — | — |
 | O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | **Decided (D2, D5, §9.5)** | — | — |
 | O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | **Event ids decided (D10, §10).** Visibility, export and retention stay OPEN | PA (export and retention); audit reads need the visibility policy | before any audit read; before production |
@@ -1141,3 +1215,18 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | The database refuses a role grant or kind initialization from a voided code, even when the code is never closed; integrity for application SQL, not a boundary against a privileged operator | §4.5 |
 | Required of 008D.3: rotation binds its expected generation, so an unresolved rotation never applies after a suspension and reinstatement | §9.4, §10.1 |
 | Reinstatement restores the ordinary credential, a previously compromised one included, while earlier recovery stays invalid | §9.1 |
+
+**Decisions on the 008D.2 final review (2026-12-13).**
+
+| Decision | Recorded in |
+|---|---|
+| The restriction reasons (`conduct`, `security`, `inactive`, `error`, `other`) and the suspension reasons (`security`, `conduct`, `legal`, `holder_request`, `other`), fixed lists in configuration | §3.2; relay/README.md |
+| The internal error codes and their precedence: `target_unknown`, `target_revoked` and `already_suspended` (suspension), `target_ineligible` (restriction, L15), `restriction_not_found`, `suspension_not_found`, beside the approved `state_changed` | relay/README.md (008D.2) |
+| A restriction in a kind not yet initialized is `not_steward`: nobody is an effective steward there | relay/README.md (008D.2) |
+| A restriction is lifted whatever its subject's status, a permanently revoked identity's included. The lift restores no status, credential, authority, voided code or recovery, and revoked stays final | §3.2; relay/README.md (008D.2) |
+| The lift has no explicit `target_self` check: a restricted caller is refused in the kind by the runner (`identity_restricted`), and 0004 refuses a lift by its subject | relay/README.md (008D.2) |
+| Expected state and exact targeting as built: a restriction binds `rev`, a suspension `gen`, a self-revocation its credential's `tv` and `gen`; a lift names `restriction_id`, a reinstatement `suspension_id` | §10.1 |
+| A committed replay needs current authentication and authorization: for a restriction or a lift, the runner's checks and effective stewardship of the kind now; for a suspension or a reinstatement, the operator's secret now | §10.1 |
+| No authentication exception to acknowledge a permanent self-revocation (L16) | §9.4, §10.1 |
+| Strict request fields: each of the five operations accepts exactly its fields and refuses a missing or unexpected field, and any other input, as `bad_request` before any store call (the operator's after its authentication). Required of every later operation; the earlier operation libraries are reviewed against it before their endpoints | §10.1; relay/README.md (008D.2) |
+| Correction made in the review: `revokeIdentity` ignored an unexpected `rid` and revoked the caller. It now refuses the request | §10.1 |
