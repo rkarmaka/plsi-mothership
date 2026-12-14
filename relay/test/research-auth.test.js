@@ -323,7 +323,7 @@ test('I1 identity(): outcomes and their precedence; a valid signature is needed 
 });
 
 test('I2 identity(): an inexact schema, a store failure or an unreadable row fails closed with a fixed code', async () => {
-  for (const list of [[1], [2], [1, 2], [1, 2, 3], [1, 2, 3, 4, 5], [], [1, 3], [1, 2, 4]]) {
+  for (const list of [[1], [2], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5, 6], [], [1, 3], [1, 2, 4]]) {
     for (const rows of [[[A, 'alice', 1, 'active']], [[A, 'alice', 1, 'revoked']], []]) {
       const d1 = open(rows);
       d1.raw.exec('DELETE FROM coord_schema');
@@ -342,7 +342,8 @@ test('I2 identity(): an inexact schema, a store failure or an unreadable row fai
   const stub = (row) => ({
     prepare: (sql) => ({ bind: () => ({ sql }) }),
     batch: async (list) => list.map(({ sql }) => ({ meta: { changes: 0 }, results: sql.includes('coord_schema')
-      ? [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }] : sql.includes('coord_identities') ? [].concat(row) : [] })),
+      ? [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }] : sql.includes('coord_identities')
+        ? [].concat(row) : [] })),
   });
   const good = { rid: A, handle: 'alice', tv: 1, status: 'active' };
   assert.deepEqual({ ...(await identity(await cred(), IDENTITY, stub(good))) }, good);

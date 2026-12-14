@@ -44,7 +44,9 @@ const [KIND_A, KIND_B, KIND_C, KIND_D] = ['kind_a', 'kind_b', 'kind_c', 'kind_d'
 const nonce = () => randomBytes(16).toString('hex');
 const refused = (error) => ({ ok: false, error });
 const UNKNOWN = refused('outcome_unknown');
-const NO_SCOPE_FIELDS = Object.freeze({ kind: null, role: null, code_id: null, grant_id: null, restriction_id: null });
+// No scope, role, code, grant or restriction on an operator event, and no project field (migration 0005, 008E.1a).
+const NO_SCOPE_FIELDS = Object.freeze({ kind: null, role: null, code_id: null, grant_id: null, restriction_id: null,
+  project_id: null, offer_id: null, membership_id: null });
 
 const b64 = (s) => Buffer.from(s).toString('base64url');
 const mac = (msg) => createHmac('sha256', Buffer.from(RS, 'hex')).update(msg).digest('base64url');

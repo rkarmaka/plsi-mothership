@@ -35,7 +35,9 @@ const KIND_A = 'kind_a';
 const KIND_B = 'kind_b';
 const refused = (error) => ({ ok: false, error });
 // The lifecycle fields every event reports (migration 0004): none for the 008C actions.
-const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null });
+// The 0004 lifecycle fields and the 0005 project fields (008E.1a): null on every 008C event.
+const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
+  project_id: null, offer_id: null, membership_id: null });
 
 const b64 = (s) => Buffer.from(s).toString('base64url');
 const mac = (msg) => createHmac('sha256', Buffer.from(RS, 'hex')).update(msg).digest('base64url');
@@ -388,7 +390,7 @@ test('RR2 a refused redemption changes nothing and leaves the code outstanding: 
   assert.equal((await redeem(d1, B, forB.code)).internal.outcome, 'applied');
   await unchanged(d1, () => redeem(d1, B, forB.code), refused('code_invalid'));
   // The exact schema, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (5)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (6)');
   await unchanged(d1, () => redeem(d1, B, elsewhere.code, { kind: KIND_B }), refused('coord_schema_mismatch'));
 });
 
@@ -781,7 +783,7 @@ test('RA1 every operation checks the caller\'s credential version, status and re
   }
   // The exact schema comes first.
   const s = await setup();
-  exec(s, 'INSERT INTO coord_schema (version) VALUES (5)');
+  exec(s, 'INSERT INTO coord_schema (version) VALUES (6)');
   for (const op of ops(s, 1)) await unchanged(s, op, refused('coord_schema_mismatch'));
 });
 
@@ -1276,7 +1278,8 @@ test('RZ2 coord-roles.js: its imports, no logging, network or other clocks, no c
   }
   assert.ok(reached.has('relay.js') && reached.has('coord.js'));
   assert.ok(!reached.has('coord-roles.js') && !reached.has('coord-issue.js'));
-  // 008C.3 adds no migration; 008D.1 adds 0004 (IR1).
+  // 008C.3 adds no migration; 008D.1 adds 0004 (IR1); 008E.1a adds 0005 (PJ12).
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
-    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']);
+    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
+      '0005_projects_membership.sql']);
 });

@@ -119,14 +119,15 @@ function refusedSql(d1, sql, ...values) {
 
 // K: registries
 
-test('K1 0003 and 0004 register no kind and exactly the 008C and 008D actions; a fresh store has no kind, code, grant or event', () => {
+test('K1 0003 to 0005 register no kind and exactly the 008C, 008D and 008E.1a actions; a fresh store has no kind, code, grant or event', () => {
   const d1 = fakeD1();
   assert.equal(count(d1, 'coord_kinds'), 0);
   for (const t of ['coord_kind_init', 'coord_codes', 'coord_roles', 'coord_events']) assert.equal(count(d1, t), 0, t);
   assert.deepEqual(d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action),
-    ['bootstrap_cancel', 'bootstrap_issue', 'bootstrap_redeem', 'code_cancel', 'code_issue', 'enroll', 'reinstate',
-      'restrict', 'revoke_self', 'role_grant', 'role_renounce', 'role_revoke', 'rotate', 'suspend', 'unrestrict']);
-  for (const f of ['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']) {
+    ['bootstrap_cancel', 'bootstrap_issue', 'bootstrap_redeem', 'code_cancel', 'code_issue', 'enroll', 'member_join',
+      'member_leave', 'member_offer', 'member_remove', 'offer_cancel', 'project_create', 'reinstate', 'restrict',
+      'revoke_self', 'role_grant', 'role_renounce', 'role_revoke', 'rotate', 'suspend', 'unrestrict']);
+  for (const f of ['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql', '0005_projects_membership.sql']) {
     assert.doesNotMatch(readFileSync(new URL(f, MIGRATIONS), 'utf8'), /INSERT INTO coord_kinds/, f);
   }
 });
@@ -562,7 +563,9 @@ const events = (d1) => count(d1, 'coord_events');
 // The events of the synthetic change alone: a fixture writes its own lifecycle events (coord-states.js).
 const bumpEvents = (d1) => get(d1, "SELECT count(*) AS n FROM coord_events WHERE action = 'test_bump'").n;
 // The lifecycle fields every event reports (migration 0004): none for the 008C actions and test_bump.
-const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null });
+// The 0004 lifecycle fields and the 0005 project fields (008E.1a): null on every 008C event.
+const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
+  project_id: null, offer_id: null, membership_id: null });
 
 test('R1 applied: one event with the request key and fingerprint, each effect exactly once, values from the event', async () => {
   const d1 = world();
@@ -615,7 +618,7 @@ test('R3 a reused nonce with anything else changed is request_reused and changes
 
 test('R4 every refusal changes nothing and writes no event; precedence: schema, kind, actor, request, then the operation', async () => {
   const cases = [
-    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (5)')],
+    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (6)')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 4')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 3')],
     ['kind_unsupported', null, { scope: 'kind', kind: 'kind_z' }],
@@ -628,7 +631,7 @@ test('R4 every refusal changes nothing and writes no event; precedence: schema, 
     ['test_first', null, KIND_A, 1, [{ error: 'test_first', sql: '0' }, { error: 'test_second', sql: '0' }]],
     ['coord_schema_mismatch', (d1) => { // the schema outranks every other failure
       states.revoke(d1, A);
-      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (5)');
+      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (6)');
     }, { scope: 'kind', kind: 'kind_z' }],
     ['kind_unsupported', (d1) => states.revoke(d1, A), { scope: 'kind', kind: 'kind_z' }],
     ['identity_suspended', null, KIND_A, 1, [{ error: 'test_refused', sql: '0' }], (d1) => states.suspend(d1, A)],
@@ -665,7 +668,7 @@ test('R5 a replay needs current authentication and authority: a historical event
   assert.deepEqual(await replayAfter((d1) => { states.initKind(d1, 'kind_a'); states.restrict(d1, A, 'kind_a'); }),
     refusal('identity_restricted'));
   assert.deepEqual(await replayAfter((d1) => states.rotate(d1, A)), refusal('credential_outdated'));
-  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (5)')), refusal('coord_schema_mismatch'));
+  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (6)')), refusal('coord_schema_mismatch'));
   // An authority check marked for replays is required again; a state check is not (the change consumed its state).
   const authorityGone = [{ error: 'test_not_allowed', sql: "EXISTS (SELECT 1 FROM bumps WHERE id = 3 AND n = 0)", replay: true }];
   assert.deepEqual(await replayAfter((d1) => d1.raw.exec('UPDATE bumps SET n = 5 WHERE id = 3'), authorityGone), refusal('test_not_allowed'));
@@ -872,12 +875,14 @@ test('R13 each principal runs only its own actions, so no change without a crede
   const d1 = world();
   // Every registered action against every principal: the bootstrap secret runs bootstrap_issue and bootstrap_cancel
   // only, an enrollment runs enroll only, the operator's secret suspend and reinstate only (0004), and a credential
-  // anything but those five. A refusal sends nothing. A lifecycle action (0004) that the runner lets a principal send
-  // is still refused by the database's shape rule when its event lacks that action's fields, as this synthetic change
-  // does: the batch aborts, so it reads as unknown, and nothing is written.
+  // anything but those five. A refusal sends nothing. A lifecycle action (0004) or a project action (0005) that the
+  // runner lets a principal send is still refused by the database's shape rule when its event lacks that action's
+  // fields, as this synthetic change does: the batch aborts, so it reads as unknown, and nothing is written.
   const actions = d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action);
-  assert.equal(actions.length, 16); // the nine of 0003, the six of 0004 and test_bump
+  assert.equal(actions.length, 22); // the nine of 0003, the six of 0004, the six of 0005 and test_bump
   const lifecycle = ['reinstate', 'restrict', 'revoke_self', 'rotate', 'suspend', 'unrestrict'];
+  const project = ['project_create', 'member_offer', 'offer_cancel', 'member_join', 'member_leave', 'member_remove'];
+  const shaped = [...lifecycle, ...project];
   const own = { bootstrap: ['bootstrap_cancel', 'bootstrap_issue'], enrollment: ['enroll'], operator: ['reinstate', 'suspend'] };
   const reserved = [...own.bootstrap, ...own.enrollment, ...own.operator];
   for (const action of actions) {
@@ -889,9 +894,9 @@ test('R13 each principal runs only its own actions, so no change without a crede
       ['credential', bump(actorCheck(await cred(), KIND_A), nonce(), { action }), !reserved.includes(action)]]) {
       d1.control.calls = 0;
       if (allowed) {
-        const before = lifecycle.includes(action) ? d1.dump() : null;
+        const before = shaped.includes(action) ? d1.dump() : null;
         const out = await protectedChange(d1, spec);
-        assert.equal(out.outcome, lifecycle.includes(action) ? 'unknown' : 'applied', `${principal} ${action}`);
+        assert.equal(out.outcome, shaped.includes(action) ? 'unknown' : 'applied', `${principal} ${action}`);
         if (before) assert.equal(d1.dump(), before, `${principal} ${action}`);
       } else {
         await assert.rejects(protectedChange(d1, spec), TypeError, `${principal} ${action}`);

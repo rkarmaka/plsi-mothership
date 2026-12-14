@@ -4,14 +4,14 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-13).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-14, 008E.1a).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0004 (schema version 4): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids and audit events with their integrity triggers, and the effective-authority view; the storage adapter (§11); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0005 (schema version 5): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, and audit events with their integrity triggers, and the effective-authority view; the static domain registration skeleton (§4.1; no domain is registered); the storage adapter (§11); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6) |
 | Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
-| Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id), and audit reads (O13) |
-| Not implemented: kernel and services | the shared scientific kernel (the version, review, decision and transaction interfaces, §1.3, O15), the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
+| Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision), and audit reads (O13) |
+| Not implemented: kernel and services | the rest of the shared scientific kernel (project-scoped roles, subjects and versions, reviews, consent and decisions, domain guards and transactional effects: 008E.1b to 008E.4; §1.3, O15), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
 | Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item and gates P1, P2 and P5 (§15) are open; concurrency is shown only by sequential interleaving on node:sqlite |
 | Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
@@ -61,7 +61,7 @@ supersedes.
 | Public reads | KV holds public projections and caches, keyed by generation; never coordination state |
 | Research | agents stay decentralised on contributors' and stewards' machines; the relay runs only deterministic checks |
 | MCP | deferred |
-| Legacy invitations | activation of the email invitation workflow is deferred; Gazette collaboration will use membership codes (§8) |
+| Legacy invitations | activation of the email invitation workflow is deferred; Gazette collaboration will use membership offers bound to one identity (§4.6; 008E Phase A D-E2 replaced the membership codes once planned in §8) |
 
 ### 1.2 Excluded [POLICY]
 
@@ -224,6 +224,14 @@ The rules:
   `project:<p>` exactly when *p*'s kind is *k*.
 - The rules for creating projects in each kind are DOMAIN. Whether a project may exist in a kind that is not yet
   initialized is OPEN. The recommendation is no, because project scopes rely on their kind's authority (§5).
+- [POLICY, 008E Phase A, D-E1, D-E13, 2026-12-13; local since 008E.1a] A project exists only in a registered,
+  initialized kind (O17 decided: no project before initialization), with a random relay-minted `p_` id; its kind never
+  changes. A kind's domain is trusted code registered statically by kind (`relay/public/_worker.js/coord-domains.js`):
+  it chooses explicitly, from fixed menus, the ownership policy (owner-led: the creator owns; communal: nobody does,
+  never a stand-in owner) and who may create projects, offer membership and remove members. A request never selects or
+  overrides the domain or its policy. A registered kind with no domain definition fails closed. A domain never bypasses
+  identity, scope, authorization or transaction protections, and clients supply no SQL, guard or code. Creation is
+  bounded by a per-creator quota counted inside the transaction (§17).
 
 ### 4.2 Roles [POLICY]
 
@@ -251,7 +259,7 @@ operations (§1.3).
 | cancel an outstanding code | for a steward's code, any effective steward of the code's kind; for an operator code, the operator (D5) | §8 |
 | suspend or reinstate an identity globally | the operator, exceptionally | last steward (§5) for a suspension |
 | rotate the identity's credential, or revoke the identity permanently | the identity itself | last steward (§5) for a revocation |
-| issue a Gazette membership code | DOMAIN | §8 |
+| offer project membership, cancel an offer, remove a member (no membership code: 008E Phase A D-E2) | as the kind's domain chooses: the project's owner and/or the kind's effective stewards (§4.6) | §4.6 |
 
 Nobody else issues, grants or revokes roles:
 
@@ -352,6 +360,56 @@ Project scopes and executor codes are not built. The evidence is node:sqlite onl
 
 Future membership policy, for Gazette project membership and any later kind of membership, is kept separate from
 roles. A membership confers no role, and a role confers no membership. The rules for membership are DOMAIN.
+
+[POLICY, 008E Phase A, D-E2, D-E4, 2026-12-13; local since 008E.1a, `relay/README.md`] The shared mechanism:
+- an identity the kind's domain allows offers membership to one existing research identity, active and unrestricted
+  in the kind; only that identity accepts, with its own current credential, naming the offer's id. There is no bearer
+  membership code, and an offer never becomes a membership otherwise. Offers expire (72 hours) and are cancelled by
+  those who may offer; an expired offer blocks a new one to the same identity until it is cancelled;
+- a member leaves; an identity the domain allows removes another member, whatever that member's status. Rejoining is a
+  new offer and a new membership with a new id. Nothing is deleted, and ending a membership removes no history,
+  contribution, authorship or credit;
+- an owner-led project's owner is not a member: it is never offered membership, never leaves and is never removed, and
+  ownership never transfers (succession DEFERRED, §9.2). Ownership confers no review or steward authority. While the
+  owner is suspended, restricted in the kind or revoked it exercises nothing, and its project can be left stranded;
+- a communal project has no individual owner, never a stand-in: membership is administered only by the identities the
+  domain's menus name (the kind's effective stewards), and its creator is recorded for the creation quota alone, with
+  no authority from creating it;
+- an offer and its acceptance are internal authoritative records: no email, no Drive permission (DOMAIN, 008F).
+
+[POLICY, 008E.1a final review, 2026-12-14] Permanent offer invalidation and the membership lifecycle:
+- an offer records, at issuance, the lifecycle generation and the restriction revision in the project's kind (§10.1)
+  of its issuer and of its recipient, and, for a steward's offer, the steward grant it went through. It is accepted
+  only while none of those numbers has moved, the grant is still effective and the domain still allows the basis it was
+  issued on. A suspension, a permanent revocation or a restriction in the kind of either identity, or the end of the
+  issuing grant, makes the offer permanently ineligible: a reinstatement, a lift or a re-appointment never revives it.
+  A credential rotation keeps the generation and a restriction in another kind is not counted, so neither touches an
+  offer. Same-second changes are distinct, since both numbers are counts, never times;
+- eligibility is decided inside the acceptance's own transaction, so a change committed between the caller's
+  authentication and its batch is seen. Every reason an offer cannot be accepted is the one refusal `offer_invalid`,
+  which reveals neither identity's standing nor which change ended the offer;
+- an ineligible or expired offer is not cancelled silently: it stays outstanding and recorded, and keeps blocking
+  another offer to the same identity in the project until an identity allowed to offer cancels it. A fresh offer then
+  records the identities' current numbers. An earlier offer never affects a later one or its membership;
+- cancellation and acceptance name the exact offer, leaving and removal the exact membership, by immutable id; an offer
+  names the membership revision of (project, identity) it was built against (§10.1). A membership ends once, by leaving
+  or removal, and stays as historical evidence; rejoining is a new offer and a new membership with a new id. A stale
+  request never touches a replacement record;
+- every change, replays included, needs the exact schema and the caller's current credential, active and unrestricted
+  in the project's kind; the replay of an offer, a cancellation, a removal or a project creation also needs the domain's
+  menu to allow the caller now. A committed request is acknowledged from its own event and records, creating nothing;
+  the state the change itself consumed (the expected revision, the record's state, an offer's eligibility, the quota)
+  is not a replay check. No earlier offer, membership or event establishes current authentication or authorization, and
+  a refused acknowledgement says nothing of the original request's outcome. The bootstrap secret, an enrollment and the
+  operator run no project or membership action;
+- limitations kept for review before any endpoint: an invitee cannot decline an offer (it expires and is cancelled by
+  an identity allowed to offer); there is no per-project limit on outstanding offers or members; a restricted or
+  suspended member cannot leave until that ends (D7: every change in the kind), to be reviewed; a project whose owner
+  can no longer act stays stranded (D-E4);
+- before any project or membership endpoint: authorized reads of projects, offers and memberships, each with its own
+  policy, and an offer-status representation for them: "expired" and "no longer valid" are not stored states (an
+  outstanding offer past its expiry, or one whose recorded numbers moved), so a read derives them without disclosing
+  either identity's lifecycle to the other.
 
 ## 5. Last-steward protection (ID-2) [POLICY]
 
@@ -488,7 +546,8 @@ second one by accident. Redemption re-verifies the issuer: the issuing grant mus
 operator code, the kind must still be uninitialized.
 
 **Gazette membership.** The rules for membership, target binding and Drive access are deferred to the Gazette
-integration.
+integration. [008E Phase A, D-E2, 2026-12-13] Membership is not a code: the shared mechanism is the bound offer of §4.6,
+so the "Gazette membership code" column above is superseded and no membership code type exists.
 
 ## 9. Credential lifecycle (ID-6) and lost responses (ID-7)
 
@@ -783,7 +842,7 @@ the change: both commit, or neither does.
 | event id | `e_` and 32 lowercase hex digits, from 16 random bytes (D10) |
 | at | the service timestamp |
 | actor | the research id, or an explicit `bootstrap` or `operator` marker |
-| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004) |
+| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a) |
 | target | the affected research id, code id or scope |
 | scope | `kind:<k>` or `project:<id>`; none for an event that concerns a whole identity |
 | detail | the minimal transition: role and scope, old and new credential version, code type and code id |
@@ -904,6 +963,9 @@ bodies, user-agent strings or any other personal information the event does not 
   | reinstatement | the exact `suspension_id` |
   | permanent self-revocation | the expected credential version (its credential's) and the expected identity generation (`gen`) |
   | rotation (built in 008D.3) | the expected credential version (its credential's) and the expected identity generation (`gen`), §9.4 |
+  | membership offer (008E.1a) | the project, the target and the expected membership revision of (project, target) (`rev`: its offers, closed offers, memberships and ended memberships) |
+  | offer cancellation, acceptance (008E.1a) | the project and the exact `offer_id` |
+  | leaving, removal (008E.1a) | the project and the exact `membership_id` (removal also the member's `rid`) |
 
   - A mismatched expected generation or revision is `state_changed`.
   - The expected-state check applies to a new mutation only, never to the acknowledgement of a committed one. A
@@ -946,6 +1008,11 @@ bodies, user-agent strings or any other personal information the event does not 
   | `revokeIdentity` | `tv`, `gen`, `nonce`. It names no target: a request with a `rid`, the caller's own included, is refused, never read as the caller's |
   | `rotateCredential` (008D.3) | `tv`, `gen`, `commitment`, `nonce`. It names no target either |
   | `recoverRotation` (008D.3) | `recovery` |
+  | `createProject` (008E.1a) | `kind`, `nonce`. No owner, policy or id field: the kind's domain decides |
+  | `offerMembership` (008E.1a) | `kind`, `project_id`, `rid`, `rev`, `nonce` |
+  | `cancelOffer`, `acceptOffer` (008E.1a) | `kind`, `project_id`, `offer_id`, `nonce` |
+  | `leaveProject` (008E.1a) | `kind`, `project_id`, `membership_id`, `nonce` |
+  | `removeMember` (008E.1a) | `kind`, `project_id`, `rid`, `membership_id`, `nonce` |
 
   [008D.3] The check is one shared module, `coord-fields.js` (`exactly(input, names)`), which the five 008D.2
   operations and the two of 008D.3 import; the identical local copies are gone, and the behaviour is unchanged (tests
@@ -1211,7 +1278,7 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements. Failure throttles stay OPEN for the endpoint stage | PA | the endpoint proposal |
 | O15 | the shared version, review, decision and transaction interfaces | — | SK, GZ | a focused review (§1.3) |
 | O16 | canon-v1: A4, A5, Python parity, the Workers runtime | — | SK, GZ, PA | §13 |
-| O17 | whether a project can exist in a kind that is not yet initialized | no | GZ | the first project-creation proposal |
+| O17 | whether a project can exist in a kind that is not yet initialized | **Decided (008E Phase A, D-E1):** no; local since 008E.1a (`kind_uninitialized`, and `coord_projects.kind` references `coord_kind_init`) | — | — |
 
 **Clarifications decided on 2026-12-06 (formerly C1–C5).**
 
@@ -1373,3 +1440,46 @@ review.
 | Correction: the version-moved variants of the suspension, reinstatement and self-revocation tests used an unqualified, ambiguous `tv`, so they failed as SQL and never reached the post-condition. Qualified now, and each asserts the post-condition's own abort. A mutant whose SQL does not compile is not counted as evidence that a rule is tested | relay/README.md (008D.2, 008D.3) |
 | Kept: the remaining limitations of §9.4 (bearer credentials without expiry; a stolen current credential acts identity-wide; an intercepted recovery request discloses the replacement; reinstatement restores a stolen credential; no general credential recovery; clock rollback; a restore can resurrect invalidated credentials and codes) | §9.4, §15 |
 | Kept: the endpoint readiness items for rotation and recovery, the operator runbook (O10), primary-database reads, endpoint throttling (O14), the restore review and platform verification (P1, P2, P5); the review of the 008C operation libraries against the strict-field rule before their endpoints; the flaky wall-clock rate-limit test deferred | §10.1, §15; relay/README.md |
+
+**Decisions on the 008E Phase A review (2026-12-13).** The 008E architecture and implementation sequence approved,
+subject to refinements; Phase B authorized for 008E.1a only. The decisions set direction for later stages and authorize
+nothing beyond 008E.1a. The record, with the refinements, is kept beside the proposal
+(`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`, outside this repository).
+
+| Decision | Recorded in |
+|---|---|
+| D-E1: projects only in registered, initialized kinds; random project ids; the creation policy chosen by the kind's domain; transactional creation quotas | §4.1, O17 |
+| D-E2: membership offers bound to one existing identity, accepted with that identity's own credential; no bearer membership code | §4.6, §8.2 |
+| D-E3: project grants separate from kind grants, with a project-scoped role-code representation; to be verified in 008E.1b, where a project role code must never produce a kind-wide grant (application and database rules), kind role semantics stay unchanged, and project grants respect restrictions, suspension, revocation and permanent code invalidation | — (008E.1b) |
+| D-E4: ownership of an owner-led project is immutable in v1; succession deferred; a stranded project is a documented limitation | §4.6, §9.2 |
+| D-E5: random record ids, separate from content identity | — (008E.2) |
+| D-E6: relay-computed canonical content hashes, distinct from raw-file digests; a content-size exemption limited to validated scientific content (16 KiB); any G6 exception narrowed to the approved content-hashing modules | — (008E.2) |
+| D-E7: the relay is the authoritative hasher; Python parity before any client-side hashing | — (008E.2) |
+| D-E8: immutable contributor lists per version; attribution is not consent | — (008E.2) |
+| D-E9: no acceptance of externally referenced scientific versions until artifact verification exists; artifact integrity never inferred from a mutable reference | — (008E.2, 008F) |
+| D-E10: reviewer eligibility and independence re-checked at the authoritative decision | — (008E.3) |
+| D-E11: exact-version consent with its wording version, kept as historical evidence, counted only under current eligibility | — (008E.3) |
+| D-E12: one final scientific adjudication per version, distinct from withdrawal, retraction and publication eligibility; historical approval never overrides current publication eligibility | — (008E.3) |
+| D-E13: static trusted domain registration, constrained guards, effects bound to the protected transaction; no workflow engine, plugin loader or ticket model | §1.2, §4.1 |
+| D-E14: the existing event structure extended (new nullable columns per stage), the fingerprint framing and its vectors unchanged | §10, §10.1 |
+| D-E15: narrowly scoped compatibility and isolation corrections, each in its own stage | — |
+| D-E16: the 16-statement batch budget kept; Geroprotectors acceptance design deferred | §10.1, O14 |
+
+**Decisions for 008E.1a (task approval, 2026-12-13).**
+
+| Decision | Recorded in |
+|---|---|
+| The project quota: 10 per creator per kind (configuration), every project counted; 008E.1a has no closure, so "active" and "historical" coincide; whether a later closure frees quota is decided with closure | §4.1; relay/README.md (008E.1a) |
+| No project closure in 008E.1a (Phase A's `closeProject` deferred) | relay/README.md (008E.1a) |
+| The membership offer lifetime: 72 hours, capped by migration 0005 | §4.6 |
+
+**Decisions on the 008E.1a final review (2026-12-14).** The implementation approved subject to the corrections below;
+the record is kept outside this repository (`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`).
+
+| Decision | Recorded in |
+|---|---|
+| Approved: the quota (10 per creator per kind, every historical project counted); no project closure in 008E.1a; 72-hour offers; identity-bound offers; the static domain registry and its fixed menus; owner-led and ownerless communal projects; permanent ownership; self-offers refused; membership confers no scientific role; the generic `offer_invalid`; one ownership policy per kind; communal creator attribution for the quota only; exact schema version 4 as 0005's precondition; an expired or permanently invalid outstanding offer cancelled before a replacement; the existing restriction policy covering every kind-scoped mutation | §4.1, §4.6; relay/README.md (008E.1a) |
+| Correction: an offer is permanently invalidated by its recipient's suspension, permanent revocation or restriction in the project's kind, as by its issuer's; never by a rotation or another kind's restriction. Recorded on the offer (`rid_gen`, `rid_rev`, migration 0005), checked in the acceptance guard and by 0005's membership rule | §4.6; relay/README.md (008E.1a) |
+| Accepted for now, endpoint-readiness review items: no invitee decline; no per-project offer or member limit; voluntary departure while restricted or suspended; authorized reads and the offer-status representation | §4.6; relay/README.md (008E.1a) |
+| Kept: the stranded-project limitation and deferred ownership succession | §4.6, §9.2 |
+| Kept for 008E.1b: a project role code never redeems as a kind-wide grant (application and database rules); exact project scope; separate project grant records; kind role semantics unchanged; effective project grants respect restrictions, suspension and revocation; project role codes in the applicable permanent invalidation; exact immutable grant targeting; a review of whether ending a membership affects project authority or outstanding project-role codes; no reviewer or steward authority from ownership or membership | relay/README.md (008E.1a) |

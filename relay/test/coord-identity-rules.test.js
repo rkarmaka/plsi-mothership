@@ -229,9 +229,11 @@ test('IR1 0004 applies after 0003 and records version 4; 0001 to 0003 are unedit
     ['0003_enrollment_roles.sql', '3592498b165b3b8740a324402b083ea8a7da83d6bd5779a1668b03e7bffc5c58']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL(f, MIGRATIONS))).digest('hex'), digest, f);
   }
-  assert.deepEqual(migrations(), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
-    '0004_identity_lifecycle.sql']);
-  assert.equal(SCHEMA_VERSION, 4);
+  // 0004 is the fourth migration. The whole list and SCHEMA_VERSION exactly are pinned by the latest migration's own test
+  // (008E.1a: PJ12, 0005).
+  assert.deepEqual(migrations().slice(0, 4), ['0001_coord_schema.sql', '0002_research_identity.sql',
+    '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']);
+  assert.ok(SCHEMA_VERSION >= 4);
   const v3 = migrated(3);
   const d1 = migrated(4);
   assert.deepEqual(versions(v3), [1, 2, 3]);
@@ -1058,7 +1060,7 @@ test('IR9 the operator runs suspension and reinstatement only, at identity scope
   assert.equal(out.outcome, 'applied', JSON.stringify(out));
   const ev = out.event;
   assert.deepEqual({ ...ev, id: null, suspension_id: null }, { id: null, at: T0, actor: 'operator', subject: C, kind: null, role: null,
-    code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: 1, tv: 1, voided: 0 });
+    code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: 1, tv: 1, voided: 0, project_id: null, offer_id: null, membership_id: null });
   assert.equal(get(d1, 'SELECT fingerprint FROM coord_events WHERE id = ?1', ev.id).fingerprint,
     await requestFingerprint({ action: 'suspend', principal: 'operator', scope: 'identity', params: { rid: C, reason: 'test_reason',
       gen: 0 } }));

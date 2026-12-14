@@ -10,7 +10,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | Module | Job |
 |---|---|
 | `index.js` | entry: the `ROUTES` table (method, KV need, enrollment gate, D1 need) and dispatch; anything else goes to the static assets |
-| `config.js` | every tunable: lifetimes (`TTL`), body caps (`MAX`), rate limits (`LIMITS`); COORD code lifetimes, the recovery window, issuance quotas and the restriction and suspension reason codes (`COORD`) |
+| `config.js` | every tunable: lifetimes (`TTL`), body caps (`MAX`), rate limits (`LIMITS`); COORD code and membership-offer lifetimes, the recovery window, issuance and project-creation quotas and the restriction and suspension reason codes (`COORD`) |
 | `join.js` | `/join/issue` and `/enroll`: one-time enroll codes for an install token |
 | `invites.js` | `/admin/invite`, `/admin/invite/status` and `/pro/claim`: one-time professional invites |
 | `relay.js` | `/relay`: kind gate, parking, the `relay_ref` forward |
@@ -27,7 +27,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
 | `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard, the minter for enrollment, `successorMinter()` for rotation and its recovery (it mints only under the key that authenticated the credential), and `credentialOf()` for rotation recovery alone; no route uses it yet |
 | `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET`, their format and that they share no key material; the one constant-time check of a presented secret |
-| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_` and `s_` ids |
+| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_` and `m_` ids |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
 | `coord-authority.js` | SQL conditions for guards and post-conditions: role held, grant effective, last steward over `coord_effective_roles` (COORD §4.4, §5); a live restriction; the expected prior state of a lifecycle change (008D.1) |
 | `coord-voids.js` | the codes a restriction, suspension or permanent revocation voids, read from migration 0004's one definition: the guard's count, the effect, the post-condition and the redemption check (008D.1); no route uses it yet |
@@ -41,6 +41,9 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-revoke.js` | an identity's permanent revocation of itself (COORD §9.1); no route uses it yet |
 | `coord-rotate.js` | an identity's rotation of its own credential and the commit-reveal recovery of a lost rotation answer (COORD §9.1, §9.4); no route uses it yet |
 | `coord-fields.js` | the strict request-field check every operation since 008D.2 makes first (COORD §10.1); no route uses it yet |
+| `coord-domains.js` | the static domain registration skeleton (008E.1a): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
+| `coord-projects.js` | project creation in an initialized kind, owner-led or communal as the kind's domain chooses, within a per-creator quota (008E.1a); no route uses it yet |
+| `coord-membership.js` | membership offers bound to one identity, their cancellation and acceptance, leaving and removal (008E.1a); no route uses it yet |
 
 ## Parking and forwarding
 
@@ -1146,6 +1149,173 @@ Required before rotation or its recovery is on any route (the 008D.1 and 008D.2 
 - primary-database reads for the guard and for recovery's read: a stale replica could still show the version and
   generation of a rotation that a later suspension or rotation has ended;
 - platform verification P1, P2 and P5.
+
+## Projects and membership (008E.1a)
+
+The first slice of the shared scientific kernel: subject-independent projects, project membership and the static
+domain registration skeleton. Migration 0005 (schema version 5) and three modules, `coord-domains.js`,
+`coord-projects.js` and `coord-membership.js`, each operation returning `{internal, external}`. No route, endpoint,
+binding, secret value or production domain; no project role, subject, version, review, consent, decision, outbox, Drive
+or email. Each input is exactly the fields shown (`coord-fields.js`).
+
+**Static domain registration (`coord-domains.js`).** A supported kind's domain is trusted code in this repository:
+`defineDomain({kind, ownership, create, offer, remove})` returns a frozen, branded domain; `registry(...domains)` a
+frozen, branded registry, one domain per kind; `domainFor(registry, kind)` the kind's domain or `null`. The trusted
+caller passes the registry to an operation; the request's kind (its scope) selects the domain, so a request never names,
+supplies or overrides one. Each choice comes from a fixed menu, and the kernel owns the SQL of every entry:
+
+| Field | Entries | Kernel condition |
+|---|---|---|
+| `ownership` | `owner_led` (the creator owns the project), `communal` (no owner) | the project's `owner`: the creator, or NULL |
+| `create` | `any`, `kind_steward` | `1`; effective steward of the scope's kind (`coord_effective_roles`) |
+| `offer` (also cancellation) | `owner`, `kind_steward` | `p.owner IS @actor_rid`; effective steward of the kind |
+| `remove` | `owner`, `kind_steward` | as for `offer` |
+
+A menu is a non-empty list of distinct entries; a communal domain never names `owner`; any other field (SQL, guards,
+effects, callbacks, a policy) is refused at definition with a TypeError (DM1, DM2). A domain only chooses who may act; it
+cannot remove, weaken or reorder a kernel check (schema, kind, credential, status, restriction, request key, project
+scope, expected state, effect counts, post-conditions). A kind with no domain in the registry is `kind_unsupported`
+before any store call, for every operation; an object that is not a registry is a TypeError (DM3, DM5). There is no
+production registry yet and no module but `coord-domains.js` can define one (DM7). Domain guards and transactional
+effects are a later stage (008E.4), so no domain writes any table.
+
+**Migration 0005.** It asserts the store is exactly at version 4, then registers six actions (`project_create`,
+`member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove`) and adds three event columns at the end
+of `coord_events` (`project_id` `p_`, `offer_id` `i_`, `membership_id` `m_`), each with a format CHECK, an event-shape
+rule that ties each to its own actions (a research-id actor, a kind, no role, code or commitment, only an offer naming a
+grant, and each action's subject rule), and one creating event per project, offer and membership. Three STRICT tables,
+each record tied to the event that made or closed it, never deleted:
+
+| Table | Fixed | Changes once | Unique | Bound to |
+|---|---|---|---|---|
+| `coord_projects` | everything: `id`, `kind` (references `coord_kind_init`), `owner` (the creator or NULL; CHECK), `created_by`, `created_at`, `create_event` | — | `create_event` | its `project_create` event (kind, creator, owner, time); one ownership policy per kind |
+| `coord_member_offers` | `id`, `project_id`, `rid`, `issuer`, `issuer_grant`, `issuer_gen`, `issuer_rev`, `rid_gen`, `rid_rev`, `issued_at`, `expires_at` (at most 72 hours, CHECK), `issue_event` | `state` outstanding → accepted or cancelled, `closed_at`, `close_event` | one outstanding per (project, rid) | its `member_offer` event; the target not the owner, not the issuer and no live member, and active and unrestricted in the kind at the recorded generation and revision (`rid_gen`, `rid_rev`); the issuer active and unrestricted in the kind at its recorded generation and revision, and the owner (no grant) or the holder of the live steward grant named; closed by its target's `member_join`, which wrote the membership first, or by an `offer_cancel` |
+| `coord_memberships` | `id`, `project_id`, `rid`, `offer_id` (unique), `joined_at`, `join_event` | `ended_at`, `end_event` | one live per (project, rid) | its `member_join` event by its own member, from an outstanding, unexpired offer of the same project bound to that member, whose generation and restriction revision in the kind are still the offer's `rid_gen` and `rid_rev`; ended by a `member_leave` of the member itself or a `member_remove` by another identity |
+
+**Operations.** Each is one protected change in the kind's scope: the runner checks the exact schema, the registered
+kind and the caller's current credential, active and unrestricted there. A project named under another kind's scope is
+`project_not_found`.
+
+| Operation | Who | Refusals after the runner's, in order | Effects | Statements | Success answer |
+|---|---|---|---|---|---|
+| `createProject(db, domains, cred, {kind, nonce})` | the domain's `create` menu | `kind_uninitialized`, `not_permitted` (also on a replay), `project_quota`, `id_collision` | the project | 5 | `replay`, `kind`, `project_id` |
+| `offerMembership(db, domains, cred, {kind, project_id, rid, rev, nonce})` | the `offer` menu | `project_not_found`, `not_permitted` (also on a replay), `target_self`, `target_owner`, `target_ineligible` (unknown, not active, or restricted in the kind), `state_changed`, `already_member`, `offer_outstanding` (expired or not), `id_collision` | the offer | 5 | `replay`, `kind`, `project_id`, `rid`, `offer_id`, and the first time only `expires_at` |
+| `cancelOffer(db, domains, cred, {kind, project_id, offer_id, nonce})` | the `offer` menu | `project_not_found`, `not_permitted` (also on a replay), `offer_not_found`, `offer_closed` | the offer closed as cancelled | 5 | `replay`, `kind`, `project_id`, `offer_id` |
+| `acceptOffer(db, domains, cred, {kind, project_id, offer_id, nonce})` | the bound identity | `project_not_found`, `offer_invalid`, `id_collision` | the membership, then the offer closed as accepted | 7 | `replay`, `kind`, `project_id`, `offer_id`, `membership_id` |
+| `leaveProject(db, domains, cred, {kind, project_id, membership_id, nonce})` | the member | `project_not_found`, `target_owner`, `membership_not_found` | the membership ended | 5 | `replay`, `kind`, `project_id`, `membership_id` |
+| `removeMember(db, domains, cred, {kind, project_id, rid, membership_id, nonce})` | the `remove` menu | `project_not_found`, `not_permitted` (also on a replay), `target_self`, `target_owner`, `membership_not_found` | the membership ended | 5 | `replay`, `kind`, `project_id`, `rid`, `membership_id` |
+
+Before any store call each operation refuses `bad_request` (strict fields, a malformed field, a negative, fractional or
+unsafe `rev`), then `kind_unsupported` (no domain). Every reason an offer cannot be accepted (another identity's, another
+project's, closed, expired, its recipient's generation or restriction revision moved since issuance, or its issuance no
+longer standing) is the one refusal `offer_invalid`, so the invitee learns nothing about the issuer's standing or about
+which change ended the offer (MB4, MB19, MB20). A drawn id already taken is `id_collision`, a definite refusal that
+writes nothing (PJ18, MB24: the draw forced). Without that check the creating event's unique index would abort the
+batch instead, which a caller sees as `outcome_unknown`. The statement counts are unchanged by the final review.
+
+**Ownership (D-E4).** In an owner-led kind the creator owns the project for good: never transferred, never a member, so
+it never leaves and is never removed (`target_owner`), and owning confers no role, review or steward authority (MB9).
+While the owner is suspended, restricted in the kind or permanently revoked, the runner refuses everything it tries, so
+its project can be left stranded: in `syn_owned` nobody else may offer membership, though a kind steward may still
+remove members (MB5, MB8, MB9). There is no succession, recovery or transfer (COORD §9.2, §14). In a communal kind
+nobody owns a project, membership is administered by the menu's kind stewards (the existing scoped authority of that
+kind, never a standing administrator), and the creator gains nothing by creating one (PJ2).
+
+**The quota (decided 2026-12-13).** `COORD.quota.projectsPerCreator` = 10 projects per creator per kind, counted inside
+the transaction and again by a post-condition. 008E.1a has no project closure, so every project the identity created
+in the kind counts, and nothing frees the quota (PJ5). Whether a later closure frees quota is decided with closure.
+
+**Expected state and exact targeting (COORD §10.1).** An offer names `rev`, the membership revision of (project, rid):
+offers + closed offers + memberships + ended memberships. It only rises and is not a time; it is in the fingerprint,
+checked in the guard, and the post-condition requires it moved on by exactly one. So an offer left unresolved across an
+offer, an acceptance and a leave in the same second is `state_changed` and recreates nothing (MB11). Cancellation and
+acceptance name the exact offer, leaving and removal the exact membership, by immutable id in the fingerprint; an ended
+membership never revives and rejoining is a new offer and a new membership, so a stale request never touches a
+replacement (MB11), and a committed one is acknowledged naming its own records (MB12). An offer records its issuer's
+generation and restriction revision in the kind and, for a steward, the grant it went through; it is accepted only while
+neither number moved, the grant is still effective and the domain still allows that basis. A suspension, revocation or
+restriction of the issuer, or the end of its grant, kills it for good, even once undone; a rotation or a restriction in
+another kind does not (MB5).
+
+**Recipient-side invalidation (final review, 2026-12-14).** An offer also records its recipient's generation and
+restriction revision in the kind (`rid_gen`, `rid_rev`; 0005's insert rule requires the recipient active and
+unrestricted there at those numbers). The acceptance guard compares both inside the transaction, and 0005's membership
+rule independently refuses a membership whose member's numbers differ from its offer's (MB16). So the recipient's
+suspension, permanent revocation or restriction in the project's kind kills the offer for good: refused as
+`identity_suspended`, `identity_revoked` or `identity_restricted` while it lasts, as any change of that identity's is,
+and `offer_invalid` once reinstated or lifted, in the same second too (MB20), also when the change commits after the
+caller's authentication and before its batch (MB22). A rotation keeps the generation, so the recipient accepts with its
+new current credential; a restriction in another kind is not counted (MB20, MB22). The issuer-side rules are unchanged
+(MB5). A dead offer is not cancelled silently: it stays outstanding as issued and keeps blocking another offer to the
+same identity until an identity allowed to offer cancels it; the fresh offer records the current numbers, and the old
+one, in a new or a stale request, never touches the replacement membership (MB21).
+
+**Replays.** The identical request after a commit is answered from its event, naming its own records, while the
+runner's checks hold and, for a creation, an offer, a cancellation or a removal, the caller is still allowed by the
+domain's menu. Acceptance and leaving need only the runner's checks: the caller's current credential, active and
+unrestricted in the kind, and the fingerprint, which names the caller, so another identity's identical request is
+`request_reused`. The quota, the expected revision, each record's state and an offer's eligibility are consumed by the
+change and never replay checks (PJ8, MB13). An acceptance replayed after its member's later suspension and
+reinstatement, restriction and lift, rotation or leaving names its original membership and creates none; it is refused,
+exactly as a fresh request would be, while the member is suspended, restricted or on an outdated credential, and for
+good once revoked (MB23). A refused acknowledgement undoes nothing and does not establish the original request's
+outcome; an acknowledgement never establishes current membership or authority.
+
+**Authorization.** Every change needs the exact schema and the caller's current credential, active and unrestricted in
+the project's kind. The bootstrap secret, an enrollment and the operator's secret run none of the six actions: the
+runner refuses each before any store call, the operations take a research credential only, and 0005's shape rule refuses
+either secret as the actor of each (R13, PJ7, MB10). A membership confers no role and a role no membership; a kind
+reviewer who joins a project keeps exactly its role (MB9). A restricted or suspended member cannot leave until that ends
+(COORD D7), and a member is removed whatever its own status (MB7, MB8). Project-scoped reviewer and steward roles are
+008E.1b.
+
+**Decisions on the final review (2026-12-14).** Approved: the quota and no closure; 72-hour, identity-bound offers; the
+static registry and its fixed menus; owner-led and ownerless communal projects; permanent ownership; self-offers refused
+(`target_self`), so no administrator admits itself; membership confers no scientific role; the generic `offer_invalid`;
+one ownership policy per kind, enforced by the database; the communal creator recorded for the quota only; exact schema
+version 4 as 0005's precondition; an expired or permanently invalid outstanding offer cancelled before a replacement;
+the existing restriction policy (D7) covering every kind-scoped mutation. Corrected: recipient-side invalidation
+(above). Accepted for now and kept as endpoint-readiness review items, not implemented: an invitee cannot decline an
+offer (it expires and is cancelled by an identity allowed to offer); no per-project limit on outstanding offers or
+members; a restricted or suspended member cannot leave until that ends; no view of participants yet (008E.2 needs it).
+Kept: the stranded-project limitation and deferred ownership succession.
+
+Evidence: node:sqlite and Node's WebCrypto, one call at a time (`test/coord-domains.test.js` DM1–DM7,
+`test/coord-projects.test.js` PJ1–PJ18, `test/coord-membership.test.js` MB1–MB24, synthetic domains and the forced
+random draw in `test/coord-synthetic.js`). Competing requests are interleaved sequentially (a competitor committing
+between a request's construction and its batch: PJ5, MB3, MB4, MB22); nothing ran on workerd or deployed D1, and nothing
+here shows behaviour under concurrent batches. States written outside the operations are labelled: raw SQL standing in
+for a defective statement (PJ4, PJ11, PJ13, MB16), 0005's matching rules dropped to test the runner alone (PJ10, MB15),
+and 0005's event-shape rule dropped to test the membership ending rule alone (MB16). node:sqlite fires the later-created
+of two BEFORE rules first; each refuses on its own, and the tests that target one rule build rows that pass the others.
+The existing suites changed only where they pinned the event shape, the schema version or the migration list (008D.1's
+precedent): their expected events gained the three null fields; IR1's exact "latest migration" pin moved to PJ12; R13
+counts the six new actions, refused by 0005's shape rule like 0004's.
+
+Required before any project or membership endpoint (the earlier lists still apply):
+- authorized reads of projects, offers (with ids, issuer and expiry, and the membership revision a client builds an
+  offer from) and memberships (with ids), each with its own authorization policy;
+- an offer-status representation for those reads: "expired" and "no longer valid" are not stored states (an outstanding
+  offer past `expires_at`, or one whose recorded numbers moved), so a read derives them without disclosing either
+  identity's lifecycle to the other;
+- the review items above: invitee decline, per-project offer and member limits, and voluntary departure while
+  restricted or suspended;
+- endpoint throttling of project creation and offers (O14);
+- primary-database reads for every guard;
+- a production registry, and each production domain (Gazette, Geroprotectors) reviewed and registered by its own
+  migration of the kind;
+- platform verification P1 and P2, including the event-shape and membership rules, partial unique indexes and
+  `ALTER TABLE ... ADD COLUMN` with a CHECK on deployed D1, and P5 (Workers limits on `/coord`);
+- the restore review, extended to projects, offers and memberships: a point-in-time restore can bring back an offer
+  that a later lifecycle change had killed, or a membership that had ended;
+- the operator runbook (O10).
+
+Kept for 008E.1b (project-scoped scientific authority), not implemented here: a project role code never redeems as a
+kind-wide grant, refused by the application and by database rules; exact project scope; project grants in their own
+records; kind role semantics unchanged; effective project grants respect restrictions, suspension and permanent
+revocation; project role codes in the applicable permanent code invalidation; exact immutable grant targeting; a review
+of whether ending a membership affects project-scoped authority or outstanding project-role codes; and no reviewer or
+steward authority from ownership or membership.
 
 ## Limits
 

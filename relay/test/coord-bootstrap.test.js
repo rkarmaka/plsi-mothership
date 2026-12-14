@@ -51,7 +51,9 @@ const count = (d1, table, where = '1') => get(d1, `SELECT count(*) AS n FROM ${t
 const exec = (d1, sql) => d1.raw.exec(sql);
 const refused = (error) => ({ ok: false, error });
 // The lifecycle fields every event reports (migration 0004): none for the 008C actions.
-const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null });
+// The 0004 lifecycle fields and the 0005 project fields (008E.1a): null on every 008C event.
+const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
+  project_id: null, offer_id: null, membership_id: null });
 
 const opEnroll = (d1, input = {}, secret = BS, env = ENV) =>
   issueOperatorEnrollmentCode(d1, env, secret, { kind: KIND_A, nonce: nonce(), ...input });
@@ -228,7 +230,7 @@ test('BI3 issuance refusals change nothing: kind, initialization, bound identity
   states.restrict(d1, C, 'kind_b');
   assert.equal((await opBoot(d1, { rid: C })).internal.outcome, 'applied');
   // The exact schema is checked inside the transaction, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (5)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (6)');
   await unchanged(d1, () => opEnroll(d1, { kind: 'kind_z' }), refused('coord_schema_mismatch'));
 });
 
@@ -547,7 +549,9 @@ test('BZ1 the 008C.2 modules: imports, no logging or network, off every route; B
     assert.match(body.slice(0, body.indexOf('\n}\n')), /^ {2}const stop = await operator\(env, secret, input,[\s\S]*?\n {2}if \(stop\) return stop;\n/m, name);
   }
   assert.equal([...issue.matchAll(/by: BOOTSTRAP/g)].length, 3);
-  // No module writes a registry, and the migrations stay as committed: 008C.2 adds none, 008D.1 adds 0004 (IR1).
+  // No module writes a registry, and the migrations stay as committed: 008C.2 adds none, 008D.1 adds 0004 (IR1), 008E.1a
+  // adds 0005 (PJ12).
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
-    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql']);
+    ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
+      '0005_projects_membership.sql']);
 });
