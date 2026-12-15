@@ -33,9 +33,9 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-voids.js` | the codes a restriction, suspension or permanent revocation voids, read from migration 0004's one definition: the guard's count, the effect, the post-condition and the redemption check (008D.1); no route uses it yet |
 | `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1); `answered()`: an operation's internal result and its external answer; no route uses it yet |
 | `coord-bootstrap.js` | the bootstrap secret check and mode B redemption (COORD §6); no route uses it yet |
-| `coord-issue.js` | issuing and cancelling enrollment, bootstrap and role codes, by the operator or a kind steward (COORD §4.3, §8); no route uses it yet |
+| `coord-issue.js` | issuing and cancelling enrollment, bootstrap and kind role codes, by the operator or a kind steward (COORD §4.3, §8); the shared `issue()` that project role codes use too; no route uses it yet |
 | `coord-enroll.js` | enrollment and its commit-reveal recovery (COORD §8.2, §9.4); no route uses it yet |
-| `coord-roles.js` | role-code redemption, revocation and renunciation in a kind, with last-steward protection (COORD §4.3 to §4.5, §5); no route uses it yet |
+| `coord-roles.js` | kind role-code redemption, revocation and renunciation in a kind, with last-steward protection (COORD §4.3 to §4.5, §5); never a project code or grant; no route uses it yet |
 | `coord-restrict.js` | a kind steward restricts another identity in the kind and lifts one named restriction (COORD §3.2, §4.5, §5); no route uses it yet |
 | `coord-suspend.js` | the operator's secret check (`operatorRefusal`), and the operator's suspension and reinstatement of an identity (COORD §9.1); no route uses it yet |
 | `coord-revoke.js` | an identity's permanent revocation of itself (COORD §9.1); no route uses it yet |
@@ -44,6 +44,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-domains.js` | the static domain registration skeleton (008E.1a): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
 | `coord-projects.js` | project creation in an initialized kind, owner-led or communal as the kind's domain chooses, within a per-creator quota (008E.1a); no route uses it yet |
 | `coord-membership.js` | membership offers bound to one identity, their cancellation and acceptance, leaving and removal (008E.1a); no route uses it yet |
+| `coord-project-roles.js` | project-scoped steward and reviewer roles (008E.1b): project role-code issuance, cancellation and redemption by a kind steward and the bound identity, revocation and renunciation of an exact project grant; no route uses it yet |
 
 ## Parking and forwarding
 
@@ -1310,12 +1311,210 @@ Required before any project or membership endpoint (the earlier lists still appl
   that a later lifecycle change had killed, or a membership that had ended;
 - the operator runbook (O10).
 
-Kept for 008E.1b (project-scoped scientific authority), not implemented here: a project role code never redeems as a
+Kept for 008E.1b (project-scoped scientific authority; implemented in the next section), not implemented here: a project role code never redeems as a
 kind-wide grant, refused by the application and by database rules; exact project scope; project grants in their own
 records; kind role semantics unchanged; effective project grants respect restrictions, suspension and permanent
 revocation; project role codes in the applicable permanent code invalidation; exact immutable grant targeting; a review
 of whether ending a membership affects project-scoped authority or outstanding project-role codes; and no reviewer or
 steward authority from ownership or membership.
+
+## Project-scoped scientific authority (008E.1b)
+
+Steward and reviewer roles for one project, in their own grant records. Migration 0006 (schema version 6), one module,
+`coord-project-roles.js`, and narrow changes to `coord-issue.js`, `coord-roles.js` and `coord-bootstrap.js` that keep the
+kind operations to kind codes and grants. No route, endpoint, binding, secret value or production domain; no subject,
+version, review, consent, decision, outbox, Drive or email. Each input is exactly the fields shown (`coord-fields.js`).
+
+**Policies (approved 2026-12-14).**
+- A project grant is a separate record (`coord_project_roles`), never a kind grant: it confers nothing in the kind or in
+  another project, never counts as a kind steward (no kind-authority read, last-steward guard or kind operation sees it),
+  and no project is a placeholder kind.
+- Only an effective steward of the project's kind issues, cancels and revokes project role codes and grants. A project's
+  owner does not appoint (ownership confers no review or steward authority), and a project steward never appoints another
+  steward, raises its own authority or grants a kind role. Membership confers no scientific role.
+- A project role needs no membership: an external independent reviewer is appointed without becoming a collaborator.
+  Ending a membership ends no project grant and invalidates no project role code; each keeps its own authorization and
+  identity lifecycle rules.
+- Leaving a project is not evidence of independence. Independence, historical contributions and conflicts of interest
+  are decided at review and decision (008E.2, 008E.3), never here.
+
+**Migration 0006.** It asserts the store is exactly at version 5, registers five actions (`project_code_issue`,
+`project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce`) and adds no event column (an
+event reuses `project_id`, `code_id`, `grant_id`, `role` and `subject`). It replaces three earlier rules, keeping every
+condition they had for the actions they already covered and adding only the project lane (PX1 lists exactly what changes;
+PX3 applies the same cases to a version 5 and a version 6 store and requires the same outcome for every earlier action):
+
+| Replaced rule | Kept | Added |
+|---|---|---|
+| 0003 `coord_codes_insert_matches` | a new code matches its issuing event (code, kind, role, subject, grant, time); an operator code from `bootstrap_issue` by the bootstrap secret; a steward's code from a steward issuance by the holder of the live steward grant named, in the code's kind | the event names the code's project, or none; a kind code only from `code_issue`, a project code only from `project_code_issue`, a role code of a project of the code's kind |
+| 0003 `coord_codes_close_matches` | the closing event names the code, kind and time; enrollment by an `enroll` that created its identity; bootstrap by its redemption with its grant; cancellation by the issuer class's action | the event names the code's project, or none; a kind role code redeems only by `role_grant` into `coord_roles` and is cancelled only by `code_cancel`; a project role code redeems only by `project_role_grant` into its own project grant and is cancelled only by `project_code_cancel` |
+| 0005 `coord_events_project_shape` | every condition for the six membership actions | `project_id` on the five new actions (and only project actions), each with exactly its fields: an issuance names the target (never the issuer), the code and the issuer's kind steward grant; a cancellation the code alone; a redemption the redeemer (the actor), the code and the new grant; a revocation the holder (never the actor) and the grant; a renunciation the holder (the actor) and the grant; always a research-id actor and a kind, never a commitment |
+
+New records and rules:
+
+| Object | Content | Rules |
+|---|---|---|
+| `coord_codes.project_id` | nullable, references `coord_projects`, a `p_` CHECK that also requires `type = 'role'` | fixed for ever (`coord_codes_project_fixed`); partial index |
+| `coord_project_roles` (STRICT) | `id` (`g_`), `rid`, `role` (steward or reviewer; no executor), `project_id`, `kind` (references `coord_kind_init`), `code_id` (unique), `granted_at`, `grant_event` (unique); `ended_at`, `end_event` change once | one live per (rid, role, project); a taken id, code or event, or an id used by a kind grant, refused before conflict resolution; created live by its own `project_role_grant` event, by its holder, from that holder's outstanding project code of the same project, kind and role, before the code's expiry, the holder active and unrestricted in the kind, and the code's issuer still an effective steward of the kind through the exact grant the code names (`coord_effective_roles`: live, its holder active and unrestricted in the kind, the kind initialized); never from a voided code; fixed but for its end; ended once by its own `project_role_revoke` (another actor) or `project_role_renounce` (its holder) in its project, kind and role; never deleted |
+| `coord_roles_project_code`, `coord_roles_project_id` | new rules on `coord_roles` | no kind grant from a project code, whatever the event, in every insertion form; no kind grant id that is a project grant's |
+| `coord_effective_project_roles` | view: `grant_id, rid, role, project_id, kind` | a live project grant of an active identity, unrestricted in the grant's kind, in an initialized kind, for a project of that kind |
+| `coord_project_authority` | view: `grant_id, rid, role, project_id, kind, source` | who holds a role in a project: every effective kind grant over each project of its kind (`kind`), and every effective project grant (`project`); reads no membership or ownership |
+| `coord_memberships_issuer_standing` | new rule on `coord_memberships` | see "Membership, issuer side" below |
+
+**Operations.** Each is one protected change in the kind's scope: the runner checks the exact schema, the registered
+kind and the caller's current credential, active and unrestricted there; the kind's domain must be registered.
+
+| Operation | Who | Refusals after the runner's, in order | Effects | Statements | Success answer |
+|---|---|---|---|---|---|
+| `issueProjectRoleCode(db, domains, cred, {kind, project_id, rid, role, rev, nonce})` | an effective steward of the kind | `not_steward` (also on a replay), `project_not_found` (unknown or of another kind), `target_self`, `target_ineligible` (unknown, not active, or restricted in the kind), `state_changed`, `role_held` (a live project grant of the role in the project), `code_outstanding` (a project code for the same identity, role and project, from any issuer, expired or voided or not), `code_quota` (`rolePerGrant` outstanding role codes, kind and project, through this grant), `id_collision` | the code | 5 | `replay`, `kind`, `project_id`, `code_id`, and the first time only `code` and `expires_at` |
+| `cancelProjectRoleCode(db, domains, cred, {kind, project_id, code_id, nonce})` | an effective steward of the kind | `not_steward` (also on a replay), `code_not_found` (unknown, a kind code, of another project or kind), `code_closed` | the code closed as cancelled | 5 | `replay`, `kind`, `project_id`, `code_id` |
+| `redeemProjectRoleCode(db, domains, cred, {kind, project_id, role, code, nonce})` | the bound identity, naming the role it accepts | `code_invalid` (unknown, a kind code, of another project or kind, bound to another identity, of another role, closed, expired, void, or its issuing grant no longer effective), `role_held`, `id_collision` (the drawn id is a kind or project grant's) | the grant, then the code closed as redeemed | 7 | `replay`, `kind`, `project_id`, `role`, `grant_id` |
+| `revokeProjectRole(db, domains, cred, {kind, project_id, rid, role, grant_id, nonce})` | an effective steward of the kind | `not_steward` (also on a replay), `target_self` (a holder renounces instead), `grant_not_found` (not a live project grant of rid's, of the role, in the project and kind; a kind grant's id is never found) | the grant ended | 5 | `replay`, `kind`, `project_id`, `rid`, `role`, `grant_id` |
+| `renounceProjectRole(db, domains, cred, {kind, project_id, role, grant_id, nonce})` | the holder | `grant_not_found` (not the caller's own effective project grant of the role in the project and kind) | the grant ended | 5 | `replay`, `kind`, `project_id`, `role`, `grant_id` |
+
+Before any store call each refuses `bad_request` (strict fields, a malformed field, a negative, fractional or unsafe
+`rev`), then `role_unsupported` (anything but steward and reviewer), then `kind_unsupported` (no domain); a redemption
+then refuses a malformed code, or one of another type, as `code_invalid`. Project role codes keep the `plsc1-r-` format:
+their lane is in their record, never in their text. There is no last-steward guard at project scope (COORD §5): a
+project's kind stewards keep authority over it, and the only project steward may renounce (PR6).
+
+**Kind and project lanes never cross.** Each conversion is refused independently by the operation, by its pre-commit
+post-condition and by migration 0006's rules, in every insertion form (INSERT, OR REPLACE, OR IGNORE, REPLACE, ON
+CONFLICT DO NOTHING or DO UPDATE):
+
+| Conversion | Operation | Post-condition | Database |
+|---|---|---|---|
+| a project code redeemed as a kind grant | `redeemRoleCode` joins kind codes only (`code_invalid`) | the kind redemption's closed code has no project | `coord_roles_project_code`; the closing rule (`role_grant` closes kind codes only) |
+| a kind code redeemed as a project grant | `redeemProjectRoleCode` joins the request's project only (`code_invalid`) | the closed code and the grant are of the request's project | the grant rule (`c.project_id IS NEW.project_id`); the closing rule |
+| a project code used in another project or kind | the code join names the project and the scope kind (`code_invalid`) | the grant's project and kind | the grant rule (code, event, project and issuer of the grant's kind) |
+| a kind issuance writing a project, or a project issuance none | each issuance writes its event's project; `code_issue` events never carry one | the kind issuance's code has no project; the project issuance's has the request's | the issuance rule (action lane, `e.project_id IS NEW.project_id`), the shape rule |
+| a cancellation in the other lane | `cancelStewardCode` and `cancelProjectRoleCode` find only their lane (`code_not_found`) | each cancelled code's project | the closing rule |
+| a grant id of one lane revoked or renounced in the other | each joins its own table only (`grant_not_found`) | the ended grant is the event's | the ending rules (`project_role_*` versus `role_*`) |
+| a project grant or project steward read as kind authority | nothing kind reads `coord_project_roles` | — | `coord_effective_roles` is unchanged |
+
+The kind lane is otherwise unchanged: a kind role code's per-target limit counts kind codes only, the per-grant quota
+counts both lanes (008E Phase A D-E3), and the kind redemption's and bootstrap redemption's `id_collision` also check the
+project grants, since 0006 makes grant ids unique across both tables (PR15).
+
+**Effective project authority.** A project role counts only through `coord_effective_project_roles`: the exact live
+grant, its holder active and unrestricted in the project's kind, the kind initialized, the project of that kind; the
+operation's runner adds the caller's current credential. So a restriction in the project's kind, a suspension and a
+permanent revocation each leave no effective project authority, while the grant stays live and recorded; a lift or a
+reinstatement makes it effective again, as for a kind grant (COORD §4.4); a restriction in another kind and a rotation
+change nothing (PR8). Historical grants stay recorded with their end; only effective ones count.
+`coord_project_authority` adds the kind source, so a kind steward or reviewer keeps its separately approved authority over
+every project of its kind (PR1, PR8). Neither view reads membership or ownership.
+
+`coord_project_authority` has one row per effective grant, not per person. One identity may hold a role in a project from
+both sources at once: a kind reviewer appointed a reviewer of the project too has two rows, each with its own grant id
+and source and its own record, code and event, and both name the same `rid`. That is one research identity, not two
+researchers. Ending either grant (a revocation or a renunciation in its own lane) leaves the other, which keeps giving the
+role (PR18). Later independence and quorum checks (008E.3) count distinct research identities, never rows or grants.
+
+**Code invalidation.** A project role code is a role code bound to its identity and issued through a kind steward grant,
+so 0004's `coord_voidable`, the one definition of the voided set, covers it unchanged, and so do the counts the
+lifecycle events record, the void rules and the completeness post-conditions (PX7, PR9): a restriction in the kind, a
+suspension or a permanent revocation of its issuer or of its bound identity voids it for good; a lift, a reinstatement
+or the issuer's re-appointment revives nothing. A code issued through a grant that has since ended is already dead and
+never voided (L18), and redemption re-checks the exact issuing grant. A rotation of either identity and a membership's
+end invalidate nothing. A voided or dead code stays outstanding: it keeps blocking another code for its target and
+counting towards its issuer's quota until it is cancelled (PR9). 0006 also refuses a project grant from a voided code,
+an expired one, or one issued through a grant that has ended, in every insertion form (PX6), and one whose issuer is not
+now an effective steward of the kind through that exact grant (PX9).
+
+**Issuer authority at redemption (final review, 2026-12-15).** The redemption guard already required the code's exact
+issuing grant to be effective (`grantEffective`, `coord_effective_roles`). 0006's grant rule first required only that
+grant unended; it now reads the same view, so the database independently requires the original issuer to hold that
+exact kind steward grant, to be active and unrestricted in the kind, and the kind initialized. In every state the
+operations reach, the voids already refuse these codes (a restriction, suspension or permanent revocation voids the
+issuer's codes), so the rule adds an independent check rather than a new refusal; it is not protection against a
+privileged database operator, who can drop it. PX9 separates it from the voids: a code written raw after its issuer's
+restriction, suspension or permanent revocation is unvoided and refused by this rule alone, which the earlier form of
+the rule (labelled, recreated in a savepoint) accepts; a code voided by the restriction is refused by each rule alone;
+after a lift or a reinstatement an unvoided code is accepted again while a voided one stays refused; an ended issuing
+grant stays refused after the issuer's re-appointment, by either form; a restriction in another kind and the rotation
+of either identity change nothing; through the operation, a redemption whose guard lost its issuer check (labelled) is
+aborted by the rule with every table unchanged.
+
+**Quotas (unchanged; Phase A).** One outstanding project role code per (target, role, project) and one kind role code per
+(target, role, kind), each counting outstanding codes of its own lane, expired or voided or dead or not; and
+`rolePerGrant` (10) outstanding role codes through the issuing grant, kind and project counted together, in both
+issuance operations, so the separate lanes do not multiply the per-grant quota (PR3). A voided or dead code counts until
+it is cancelled: a voided code towards the per-grant quota in both lanes (PR3) and, voided or dead, towards its target's
+limit (PR9). No new quota.
+
+**Expected state and exact targeting (COORD §10.1).** An issuance names `rev`, the project-role revision of (project,
+rid, role): project role codes issued and closed, and project grants made and ended, for that identity, role and project.
+It only rises and is not a time; it is in the fingerprint, checked in the guard, and the post-condition requires it moved
+on by exactly one. So an issuance left unresolved across an issuance and redemption, a revocation, or an issuance and
+cancellation is `state_changed` and never re-appoints (PR7). Cancellation names the exact code, revocation and
+renunciation the exact grant by its immutable id, redemption its code (by digest), each with the project, in the
+fingerprint; nothing falls back to the identity's current grant. Re-appointment is a new grant with a new id, so an
+unresolved request meant for grant A is `grant_not_found` once A ended, and never ends replacement B; a committed request
+is acknowledged naming A; the same nonce with any other bound value (project, holder, role, revision, code or grant) is
+`request_reused` (PR7, PR17).
+
+**Replays.** The identical request after a commit is answered from its event, naming its own code or grant, while the
+runner's checks hold and, for an issuance, a cancellation or a revocation, the caller is still an effective steward of
+the kind. A redemption and a renunciation consumed their own code and grant, so they need only the runner's checks (the
+holder's current credential, active and unrestricted in the kind); the revision, the code and the grant are never replay
+checks. An issuance replay never returns the code text. A refused acknowledgement undoes nothing and does not establish
+the original request's outcome (PR11).
+
+**Membership, issuer side (narrow improvement; COORD §4.6).** 0005 refused a membership whose member had moved since the
+offer; issuer eligibility was enforced only by the acceptance guard. 0006's `coord_memberships_issuer_standing`
+independently refuses a membership whose offer's issuer moved: its lifecycle generation or its restriction revision in
+the project's kind differs from the offer's, or, for a steward's offer, the exact steward grant it went through has ended.
+It reuses the offer's recorded numbers and grant and adds no state; owner-issued and steward-issued offers stay valid
+while their issuer stands (PX8). The domain-menu part of an offer's standing remains the acceptance guard's alone, since
+domains are code, not data. MB16 now builds its membership rows from offers whose issuer kept its standing, so that 0005's
+rule alone refuses each.
+
+**Decisions taken in this task (approved at the final review, 2026-12-15).** Distinct actions for the project lane (Phase A had proposed reusing
+`code_issue` and `code_cancel`), so audit and the database tell the lanes apart by action as well as by `project_id`; the
+expected revision `rev` on issuance, with its definition above; `role` bound in the redemption request (the redeemer
+states the role it accepts); the kind's registered domain required by every project-role operation (fail closed, as for
+the other project operations); the project codes' text format unchanged; `not_steward` before `project_not_found`, so a
+non-steward learns nothing of projects; no separate `project_not_found` for cancellation, revocation or renunciation (the
+record lookup is project-scoped); appointing a kind role holder, a project member or the owner to a project role allowed,
+with independence left to 008E.3; grant ids unique across both grant tables; the 0006 grant rule's extra eligibility
+checks (expiry, the issuer an effective steward through the exact issuing grant, the holder active and unrestricted).
+
+Evidence: node:sqlite and Node's WebCrypto, one call at a time (`test/coord-project-roles.test.js` PR1–PR18,
+`test/coord-project-rules.test.js` PX1–PX9, helpers in `test/coord-synthetic.js`). Competing requests are interleaved
+sequentially; nothing ran on workerd or deployed D1. States written outside the operations are labelled: raw SQL
+standing in for a defective statement or a bypassed guard (PR4, PX3 to PX9), rules dropped or recreated in an earlier form
+to test another rule or the runner alone (PR13, PX5, PX6, PX8, PX9, MB16), and a stand-in trigger for a defective effect that would also write a kind grant (PR13). The existing
+suites changed only where they pin the schema version, the migration list or the stored code row: version fixtures moved
+from 6 to 7 for "a newer schema" (C4, C5, C12, I2 and the coord-schema inserts); expected code rows gained
+`project_id: null` (BI1, RI1); PJ12's exact latest-migration pin moved to PX1; K1 and R13 count the five new actions; Z2
+excepts the two replaced 0003 rules (PX3 checks their behaviour); C10 lists the new table; C11 adds the module to the
+off-route list; and MB16 (above).
+
+Trigger order. SQLite documents no order among a table's triggers (node:sqlite fires the later-created first), and the
+runner never reads a rule's message: any failed batch is `unknown`. So production correctness relies on no order; only a
+test's expected message can. A scratch run of the whole suite with every trigger re-created in reverse order found two
+assertions that held only under node:sqlite's order, each a row refused by two rules where the test named one: MB16's
+membership "from another's accepted offer" (also a taken offer id) and PX5's plain `project_id` update (also refused by
+0003's closing rules). Each now accepts either rule's refusal and adds a labelled step with the other rule dropped, so
+that the intended rule is shown to refuse alone. The suite passes in both orders.
+
+Required before any project-role endpoint (the earlier lists still apply):
+- an authorized read of project grants and outstanding project codes (with ids and the project-role revision), each with
+  its own policy: revocation, renunciation and cancellation need exact ids;
+- the endpoint-readiness review of the kind operations against the strict-field rule (they still ignore unknown fields);
+- endpoint throttling of issuance and redemption (O14), primary-database reads for every guard;
+- platform verification P1 and P2, including `ALTER TABLE ... ADD COLUMN ... REFERENCES ... CHECK` on STRICT
+  `coord_codes`, `DROP TRIGGER` and re-creation in a migration, triggers reading views, and deployed D1 trigger
+  behaviour: each rule refusing on its own whatever the firing order (COORD §15); P5;
+- deferred endpoint-readiness hardening: an expected revision for kind role-code issuance (`issueRoleCode` binds none,
+  COORD §10.1); not retrofitted in 008E.1b;
+- the restore review, extended to project grants and codes (a restore can bring back a revoked grant or a voided code);
+- the operator runbook (O10).
+
+Kept for 008E.2 and 008E.3: a project role is authority, not independence. Review eligibility, the exclusion of owners,
+contributors and (by domain) members, historical contributions, conflicts of interest and the re-check at the decision
+(D-E10) are decided there; nothing here treats leaving a project, or not being a member, as independence.
 
 ## Limits
 

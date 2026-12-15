@@ -569,9 +569,9 @@ test('RO11 recovery: only the superseded credential and its own proof, giving th
     const out = await withFailing(name, () => recoverRotation(d1, ENV, dc, { recovery: d.recovery }));
     assert.deepEqual([out.internal.outcome, out.external], ['unavailable', refused('coord_unavailable')], name);
   }
-  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (6)');
+  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (7)');
   await unchanged(d1, () => recover(d1, D, 1, d.recovery), refused('coord_schema_mismatch'));
-  d1.raw.exec('DELETE FROM coord_schema WHERE version = 6');
+  d1.raw.exec('DELETE FROM coord_schema WHERE version = 7');
   assert.deepEqual((await recover(d1, D, 1, d.recovery)).external, { ok: true, tv: 2, credential: d.credential });
 });
 

@@ -119,15 +119,17 @@ function refusedSql(d1, sql, ...values) {
 
 // K: registries
 
-test('K1 0003 to 0005 register no kind and exactly the 008C, 008D and 008E.1a actions; a fresh store has no kind, code, grant or event', () => {
+test('K1 0003 to 0006 register no kind and exactly the 008C, 008D, 008E.1a and 008E.1b actions; a fresh store has no kind, code, grant or event', () => {
   const d1 = fakeD1();
   assert.equal(count(d1, 'coord_kinds'), 0);
   for (const t of ['coord_kind_init', 'coord_codes', 'coord_roles', 'coord_events']) assert.equal(count(d1, t), 0, t);
   assert.deepEqual(d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action),
     ['bootstrap_cancel', 'bootstrap_issue', 'bootstrap_redeem', 'code_cancel', 'code_issue', 'enroll', 'member_join',
-      'member_leave', 'member_offer', 'member_remove', 'offer_cancel', 'project_create', 'reinstate', 'restrict',
+      'member_leave', 'member_offer', 'member_remove', 'offer_cancel', 'project_code_cancel', 'project_code_issue',
+      'project_create', 'project_role_grant', 'project_role_renounce', 'project_role_revoke', 'reinstate', 'restrict',
       'revoke_self', 'role_grant', 'role_renounce', 'role_revoke', 'rotate', 'suspend', 'unrestrict']);
-  for (const f of ['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql', '0005_projects_membership.sql']) {
+  for (const f of ['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql', '0005_projects_membership.sql',
+    '0006_project_roles.sql']) {
     assert.doesNotMatch(readFileSync(new URL(f, MIGRATIONS), 'utf8'), /INSERT INTO coord_kinds/, f);
   }
 });
@@ -618,7 +620,7 @@ test('R3 a reused nonce with anything else changed is request_reused and changes
 
 test('R4 every refusal changes nothing and writes no event; precedence: schema, kind, actor, request, then the operation', async () => {
   const cases = [
-    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (6)')],
+    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (7)')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 4')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 3')],
     ['kind_unsupported', null, { scope: 'kind', kind: 'kind_z' }],
@@ -631,7 +633,7 @@ test('R4 every refusal changes nothing and writes no event; precedence: schema, 
     ['test_first', null, KIND_A, 1, [{ error: 'test_first', sql: '0' }, { error: 'test_second', sql: '0' }]],
     ['coord_schema_mismatch', (d1) => { // the schema outranks every other failure
       states.revoke(d1, A);
-      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (6)');
+      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (7)');
     }, { scope: 'kind', kind: 'kind_z' }],
     ['kind_unsupported', (d1) => states.revoke(d1, A), { scope: 'kind', kind: 'kind_z' }],
     ['identity_suspended', null, KIND_A, 1, [{ error: 'test_refused', sql: '0' }], (d1) => states.suspend(d1, A)],
@@ -668,7 +670,7 @@ test('R5 a replay needs current authentication and authority: a historical event
   assert.deepEqual(await replayAfter((d1) => { states.initKind(d1, 'kind_a'); states.restrict(d1, A, 'kind_a'); }),
     refusal('identity_restricted'));
   assert.deepEqual(await replayAfter((d1) => states.rotate(d1, A)), refusal('credential_outdated'));
-  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (6)')), refusal('coord_schema_mismatch'));
+  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (7)')), refusal('coord_schema_mismatch'));
   // An authority check marked for replays is required again; a state check is not (the change consumed its state).
   const authorityGone = [{ error: 'test_not_allowed', sql: "EXISTS (SELECT 1 FROM bumps WHERE id = 3 AND n = 0)", replay: true }];
   assert.deepEqual(await replayAfter((d1) => d1.raw.exec('UPDATE bumps SET n = 5 WHERE id = 3'), authorityGone), refusal('test_not_allowed'));
@@ -875,13 +877,14 @@ test('R13 each principal runs only its own actions, so no change without a crede
   const d1 = world();
   // Every registered action against every principal: the bootstrap secret runs bootstrap_issue and bootstrap_cancel
   // only, an enrollment runs enroll only, the operator's secret suspend and reinstate only (0004), and a credential
-  // anything but those five. A refusal sends nothing. A lifecycle action (0004) or a project action (0005) that the
+  // anything but those five. A refusal sends nothing. A lifecycle action (0004) or a project action (0005, 0006) that the
   // runner lets a principal send is still refused by the database's shape rule when its event lacks that action's
   // fields, as this synthetic change does: the batch aborts, so it reads as unknown, and nothing is written.
   const actions = d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action);
-  assert.equal(actions.length, 22); // the nine of 0003, the six of 0004, the six of 0005 and test_bump
+  assert.equal(actions.length, 27); // the nine of 0003, the six of 0004, the six of 0005, the five of 0006 and test_bump
   const lifecycle = ['reinstate', 'restrict', 'revoke_self', 'rotate', 'suspend', 'unrestrict'];
-  const project = ['project_create', 'member_offer', 'offer_cancel', 'member_join', 'member_leave', 'member_remove'];
+  const project = ['project_create', 'member_offer', 'offer_cancel', 'member_join', 'member_leave', 'member_remove',
+    'project_code_issue', 'project_code_cancel', 'project_role_grant', 'project_role_revoke', 'project_role_renounce'];
   const shaped = [...lifecycle, ...project];
   const own = { bootstrap: ['bootstrap_cancel', 'bootstrap_issue'], enrollment: ['enroll'], operator: ['reinstate', 'suspend'] };
   const reserved = [...own.bootstrap, ...own.enrollment, ...own.operator];
@@ -1148,12 +1151,16 @@ test('Z2 the schema objects of 0003, exactly, kept by 0004 but for the view it r
     'coord_roles_insert_matches', 'coord_roles_no_delete', 'coord_roles_no_executor']);
   assert.equal(objects('trigger').length - mine.length, 5); // 0002's, unchanged
   // 0004 keeps every trigger, index and view of 0002 and 0003 with its exact definition, except coord_effective_roles,
-  // which it recreates with the same columns over the new restrictions (IR8). 0002's coord_restrictions is gone; the
-  // tables it adds columns to keep their earlier columns first, in order.
+  // which it recreates with the same columns over the new restrictions (IR8). 0006 (008E.1b) replaces two of 0003's code
+  // rules, coord_codes_insert_matches and coord_codes_close_matches, keeping their behaviour for every earlier action
+  // (PX3 compares both on version 5 and version 6 stores). 0002's coord_restrictions is gone; the tables it adds columns
+  // to keep their earlier columns first, in order.
   const after = new Map(['view', 'index', 'trigger', 'table'].flatMap((t) => named(d1, t).map((r) => [r.name, r.sql])));
+  const replaced = ['coord_effective_roles', 'coord_codes_insert_matches', 'coord_codes_close_matches'];
   for (const type of ['view', 'index', 'trigger']) {
-    for (const { name, sql } of named(v3, type)) if (name !== 'coord_effective_roles') assert.equal(after.get(name), sql, name);
+    for (const { name, sql } of named(v3, type)) if (!replaced.includes(name)) assert.equal(after.get(name), sql, name);
   }
+  for (const name of replaced) assert.ok(after.has(name), name);
   const columns = (db, t) => db.raw.prepare(`SELECT name FROM pragma_table_info('${t}')`).all().map((c) => c.name);
   for (const { name } of named(v3, 'table')) {
     if (name === 'coord_restrictions') assert.ok(!after.has(name));

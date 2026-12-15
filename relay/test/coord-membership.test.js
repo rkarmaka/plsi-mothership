@@ -761,20 +761,34 @@ test('MB16 the offer and membership rules refuse what the guards would, in every
     .run(late.at, late.id, accepted.id), /once/);
   assert.throws(() => d1.raw.prepare('DELETE FROM coord_member_offers WHERE id = ?1').run(o), /never deleted/);
   // A membership: from its own outstanding, unexpired offer, by its own member; one live per identity and project.
+  // B was restricted and suspended above, so o and D's accepted offer now have an issuer whose numbers moved, which
+  // 0006's issuer rule (008E.1b) refuses first. Each row below is built from offers B issued at its current numbers, so
+  // that 0005's membership rule alone refuses it: o is cancelled and C gets a fresh offer, and S accepts one.
+  await applied(cancel(d1, B, p, o));
+  const oC = await offered(d1, B, p, C);
+  const acceptedNow = { id: await offered(d1, B, p, S) };
+  await applied(accept(d1, S, p, acceptedNow.id));
   const memberFrom = (e, over = {}) => ({ id: e.membership_id, project_id: e.project_id, rid: e.subject, offer_id: e.offer_id,
     joined_at: e.at, join_event: e.id, ...over });
-  const joinEvent = (over = {}) => event(d1, { actor: C, action: 'member_join', kind: K.owned, subject: C, project_id: p, offer_id: o,
+  const joinEvent = (over = {}) => event(d1, { actor: C, action: 'member_join', kind: K.owned, subject: C, project_id: p, offer_id: oC,
     membership_id: newId('m'), ...over });
   const oE = await offered(d1, B, p, E);
   await applied(cancel(d1, B, p, oE));
   for (const [why, ev, over] of [
     ['from another identity\'s offer', () => joinEvent({ actor: G, subject: G }), {}],
     ['from its own cancelled offer', () => joinEvent({ actor: E, subject: E, offer_id: oE }), {}],
-    ['from another\'s accepted offer', () => joinEvent({ offer_id: accepted.id }), {}],
     ['another time', () => joinEvent(), { joined_at: T0 + 1 }],
     ['ended at birth', () => joinEvent(), { ended_at: T0, end_event: newId('e') }]]) {
     assert.throws(() => insertRow(d1, 'coord_memberships', memberFrom(ev(), over)), /matches its acceptance|FOREIGN KEY|CHECK/, why);
   }
+  // From another identity's accepted offer: S's membership already holds that offer id, so the taken-key rule refuses it as
+  // well, and which of the two SQLite fires first is not relied on. With the taken-key rule dropped (labelled), the
+  // membership rule alone refuses it.
+  const fromAccepted = () => insertRow(d1, 'coord_memberships', memberFrom(joinEvent({ offer_id: acceptedNow.id })));
+  assert.throws(fromAccepted, /matches its acceptance|already used/, 'from another\'s accepted offer');
+  d1.raw.exec('SAVEPOINT labelled; DROP TRIGGER coord_memberships_insert_fresh');
+  assert.throws(fromAccepted, /matches its acceptance/, 'from another\'s accepted offer, the taken-key rule dropped');
+  d1.raw.exec('ROLLBACK TO labelled; RELEASE labelled');
   d1.control.now = T0 + TTL;
   assert.throws(() => insertRow(d1, 'coord_memberships', memberFrom(joinEvent())), /matches its acceptance/, 'from an expired offer');
   d1.control.now = T0;
@@ -791,7 +805,7 @@ test('MB16 the offer and membership rules refuse what the guards would, in every
   await lift(d1, A, G);
   for (const [why, r, offerId] of joins) assert.throws(() => joinRaw(r, offerId), /matches its acceptance/, why);
   // A taken offer, or a second live membership: refused in every form, OR IGNORE included. SQLite fires the later-created
-  // matching rule first, so each duplicate otherwise matches its event: C's membership from o, raw, leaves o outstanding.
+  // matching rule first, so each duplicate otherwise matches its event: C's membership from oC, raw, leaves oC outstanding.
   insertRow(d1, 'coord_memberships', memberFrom(joinEvent()));
   for (const verb of ['INSERT', 'INSERT OR REPLACE', 'INSERT OR IGNORE', 'REPLACE']) {
     assert.throws(() => insertRow(d1, 'coord_memberships', memberFrom(joinEvent()), verb), /already a member|already used/, verb);

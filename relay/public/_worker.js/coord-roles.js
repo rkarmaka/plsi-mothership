@@ -7,6 +7,9 @@
 //   part of the request's fingerprint. Re-appointment creates a distinct grant, so a request meant for an ended grant
 //   is grant_not_found: it never falls back to the holder's current grant, and an unresolved request sent again with
 //   its nonce cannot end a replacement.
+// - Kind grants only (008E.1b). A project role code (project_id set) never redeems here, and the grant ids taken here
+//   are coord_roles ids: a project grant (coord-project-roles.js) is never found, revoked or renounced by these
+//   operations. Migration 0006 refuses a kind grant from a project code in every insertion form as well.
 // Each is one protected change (coord-op.js) in the kind's scope, so the runner checks the exact schema, the kind and
 // the caller's current credential, status and restriction there. Authority and the last-steward count read
 // coord_effective_roles (coord-authority.js): a stored grant alone never counts.
@@ -38,8 +41,9 @@ const refusal = (error) => answered({ ok: false, outcome: 'refused', error });
 const done = (result, fields) => answered(result,
   result.ok ? { replay: result.outcome === 'replayed', ...fields(result.event) } : {});
 
-// The role code of this kind, joined by its digest (unique).
-const CODE = "LEFT JOIN coord_codes AS c ON c.digest = @digest AND c.type = 'role' AND c.kind = @scope_kind";
+// The kind role code of this kind, joined by its digest (unique): a project role code is never found.
+const CODE = "LEFT JOIN coord_codes AS c ON c.digest = @digest AND c.type = 'role' AND c.kind = @scope_kind "
+  + 'AND c.project_id IS NULL';
 
 // The code redeems for the caller: bound to it, outstanding, before its expiry, never voided, and issued through a
 // steward grant still effective (§4.5, D4). A grant that ended never becomes effective again, so codes issued through
@@ -58,7 +62,7 @@ const REDEEM = Object.freeze([
 
 // Before commit: this event's grant is the caller's live grant of the code's role in the kind, from the presented code,
 // and counts as effective authority (its row in the view, which carries the grant's own identity, role and kind); this
-// event closed that code as redeemed.
+// event closed that code, a kind code, as redeemed.
 const REDEEMED = Object.freeze([
   'EXISTS (SELECT 1 FROM coord_events AS ev '
     + 'JOIN coord_roles AS g ON g.id = ev.grant_id AND g.grant_event = ev.id AND g.code_id = ev.code_id '
@@ -66,14 +70,16 @@ const REDEEMED = Object.freeze([
     + 'JOIN coord_effective_roles AS r ON r.grant_id = g.id '
     + 'WHERE ev.key = @key AND ev.attempt = @attempt AND ev.kind = @scope_kind AND ev.subject = @actor_rid '
     + 'AND g.rid = @actor_rid AND g.kind = @scope_kind AND g.role = c.role AND g.ended_at IS NULL '
-    + "AND c.state = 'redeemed' AND c.type = 'role' AND c.digest = @digest AND c.rid = @actor_rid)",
+    + "AND c.state = 'redeemed' AND c.type = 'role' AND c.digest = @digest AND c.rid = @actor_rid "
+    + 'AND c.project_id IS NULL)',
 ]);
 
 // Redeems a role code: the bound identity, with its own current credential, receives the code's role in the kind.
 // cred: from credential(). input: {kind, code, nonce}. Refusals after the runner's (an outdated, suspended, revoked or
 // restricted caller is refused there, and the code stays outstanding), in order: code_invalid (malformed, of another
-// type, unknown, of another kind, bound to another identity, closed, expired, void, or its issuing grant no longer
-// effective); role_held (the caller already holds the role in the kind; the code stays outstanding); id_collision.
+// type, unknown, of another kind, a project role code, bound to another identity, closed, expired, void, or its issuing
+// grant no longer effective); role_held (the caller already holds the role in the kind; the code stays outstanding);
+// id_collision (the drawn grant id is already a kind or a project grant's).
 // Returns {internal, external} (coord-op.js answered()); external on success: {ok, replay, kind, role, grant_id}, the
 // grant this redemption created.
 export async function redeemRoleCode(binding, cred, input) {
@@ -92,7 +98,8 @@ export async function redeemRoleCode(binding, cred, input) {
       { error: 'code_invalid', sql: CODE_LIVE },
       { error: 'role_held', sql: 'NOT EXISTS (SELECT 1 FROM coord_roles WHERE rid = @actor_rid AND role = c.role '
         + 'AND kind = @scope_kind AND ended_at IS NULL)' },
-      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_roles WHERE id = @grant_id)' },
+      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_roles WHERE id = @grant_id) '
+        + 'AND NOT EXISTS (SELECT 1 FROM coord_project_roles WHERE id = @grant_id)' },
     ],
     effects: REDEEM, post: REDEEMED,
   });

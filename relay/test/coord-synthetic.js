@@ -1,5 +1,5 @@
-// Synthetic domains, a test world and a forced random draw for the 008E.1a tests only (coord-domains, coord-projects,
-// coord-membership). No production kind is registered anywhere: these kinds exist only in the node:sqlite fake (d1.js),
+// Synthetic domains, a test world and a forced random draw for the 008E tests only (coord-domains, coord-projects,
+// coord-membership; 008E.1b: coord-project-roles, coord-project-rules, with the project-role operations below). No production kind is registered anywhere: these kinds exist only in the node:sqlite fake (d1.js),
 // inserted into coord_kinds by the test schema, as the earlier suites insert kind_a to kind_c. Secrets, ids and handles
 // are synthetic. Evidence: node:sqlite and Node's WebCrypto, one call at a time; competing requests are interleaved
 // sequentially, never concurrent.
@@ -16,6 +16,8 @@ import { defineDomain, registry } from '../public/_worker.js/coord-domains.js';
 import { issueBootstrapCode, issueRoleCode } from '../public/_worker.js/coord-issue.js';
 import { redeemBootstrapCode } from '../public/_worker.js/coord-bootstrap.js';
 import { redeemRoleCode } from '../public/_worker.js/coord-roles.js';
+import { cancelProjectRoleCode, issueProjectRoleCode, redeemProjectRoleCode, renounceProjectRole, revokeProjectRole }
+  from '../public/_worker.js/coord-project-roles.js';
 import { credential } from '../public/_worker.js/research-auth.js';
 
 export const T0 = 1_700_000_000;
@@ -161,4 +163,33 @@ export function otherForms(valid, extras) {
     ...[null, undefined, 7, true, [], new Date(0)].map((x) => [`input ${Array.isArray(x) ? '[]' : String(x)}`, x]),
   ];
   return { forms, reads };
+}
+
+// 008E.1b: the project-role revision of (project, rid, role), computed here independently, as an authorized read would
+// give it: project role codes issued and closed, project grants made and ended.
+export const projectRev = (d1, p, r, role) => get(d1, "SELECT (SELECT count(*) + count(closed_at) FROM coord_codes WHERE type = 'role' "
+  + 'AND project_id = ?1 AND rid = ?2 AND role = ?3) + (SELECT count(*) + count(ended_at) FROM coord_project_roles '
+  + 'WHERE project_id = ?1 AND rid = ?2 AND role = ?3) AS n', p, r, role).n;
+
+// The project-role operations, each with a fresh nonce unless the options name one, in syn_owned unless they name a kind;
+// an issuance expects the current revision unless the options name `rev`.
+export async function issueP(d1, by, p, r, role, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) {
+  const x = { kind, project_id: p, rid: r, role, nonce: nonce(), ...over };
+  if (!('rev' in over)) x.rev = projectRev(d1, p, r, role);
+  return issueProjectRoleCode(binding, DOMAINS, await cred(by, tv), x);
+}
+export const redeemP = async (d1, by, p, role, code, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) => redeemProjectRoleCode(
+  binding, DOMAINS, await cred(by, tv), { kind, project_id: p, role, code, nonce: nonce(), ...over });
+export const cancelP = async (d1, by, p, codeId, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) => cancelProjectRoleCode(
+  binding, DOMAINS, await cred(by, tv), { kind, project_id: p, code_id: codeId, nonce: nonce(), ...over });
+export const revokeP = async (d1, by, p, r, role, grantId, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) => revokeProjectRole(
+  binding, DOMAINS, await cred(by, tv), { kind, project_id: p, rid: r, role, grant_id: grantId, nonce: nonce(), ...over });
+export const renounceP = async (d1, by, p, role, grantId, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) => renounceProjectRole(
+  binding, DOMAINS, await cred(by, tv), { kind, project_id: p, role, grant_id: grantId, nonce: nonce(), ...over });
+
+// rid appointed to a role in project p by an effective steward of its kind: a project role code, then its redemption.
+// Returns the project grant's id.
+export async function appointP(d1, issuer, p, r, role, kind = K.owned) {
+  const code = await applied(issueP(d1, issuer, p, r, role, { kind }));
+  return (await applied(redeemP(d1, r, p, role, code.code, { kind }))).grant_id;
 }

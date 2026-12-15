@@ -158,7 +158,7 @@ test('RI1 an effective steward issues steward and reviewer codes bound to one id
     const ev = out.internal.event;
     assert.deepEqual(get(d1, 'SELECT * FROM coord_codes WHERE id = ?1', x.code_id), { id: x.code_id, digest: await codeDigest(x.code),
       type: 'role', kind: KIND_A, role, rid: target, issuer_grant: d1.grantA, issue_event: ev.id, issued_at: T0 + 5,
-      expires_at: T0 + 5 + COORD.ttl.role, state: 'outstanding', closed_at: null, close_event: null });
+      expires_at: T0 + 5 + COORD.ttl.role, state: 'outstanding', closed_at: null, close_event: null, project_id: null });
     assert.deepEqual({ ...ev, id: null }, { id: null, at: T0 + 5, actor: A, subject: target, kind: KIND_A, role,
       code_id: x.code_id, grant_id: d1.grantA, ...NO_LIFECYCLE });
     assert.equal(get(d1, 'SELECT action FROM coord_events WHERE id = ?1', ev.id).action, 'code_issue');
@@ -390,7 +390,7 @@ test('RR2 a refused redemption changes nothing and leaves the code outstanding: 
   assert.equal((await redeem(d1, B, forB.code)).internal.outcome, 'applied');
   await unchanged(d1, () => redeem(d1, B, forB.code), refused('code_invalid'));
   // The exact schema, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (6)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (7)');
   await unchanged(d1, () => redeem(d1, B, elsewhere.code, { kind: KIND_B }), refused('coord_schema_mismatch'));
 });
 
@@ -783,7 +783,7 @@ test('RA1 every operation checks the caller\'s credential version, status and re
   }
   // The exact schema comes first.
   const s = await setup();
-  exec(s, 'INSERT INTO coord_schema (version) VALUES (6)');
+  exec(s, 'INSERT INTO coord_schema (version) VALUES (7)');
   for (const op of ops(s, 1)) await unchanged(s, op, refused('coord_schema_mismatch'));
 });
 
@@ -1278,8 +1278,8 @@ test('RZ2 coord-roles.js: its imports, no logging, network or other clocks, no c
   }
   assert.ok(reached.has('relay.js') && reached.has('coord.js'));
   assert.ok(!reached.has('coord-roles.js') && !reached.has('coord-issue.js'));
-  // 008C.3 adds no migration; 008D.1 adds 0004 (IR1); 008E.1a adds 0005 (PJ12).
+  // 008C.3 adds no migration; 008D.1 adds 0004 (IR1); 008E.1a adds 0005 (PJ12); 008E.1b adds 0006 (PX1).
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
     ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
-      '0005_projects_membership.sql']);
+      '0005_projects_membership.sql', '0006_project_roles.sql']);
 });

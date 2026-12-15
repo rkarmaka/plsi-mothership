@@ -347,9 +347,11 @@ test('PJ12 0005 applies after 0004 and records version 5; 0001 to 0004 are unedi
     ['0004_identity_lifecycle.sql', '7c395dbac931f2590849d65400bbca4a7d9c762889b007e5f058781dfced6967']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL(f, MIGRATIONS))).digest('hex'), digest, f);
   }
-  assert.deepEqual(migrations(), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
+  // 0005 is the fifth migration. The whole list and SCHEMA_VERSION exactly are pinned by the latest migration's own test
+  // (008E.1b: PX1, 0006).
+  assert.deepEqual(migrations().slice(0, 5), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
     '0004_identity_lifecycle.sql', '0005_projects_membership.sql']);
-  assert.equal(SCHEMA_VERSION, 5);
+  assert.ok(SCHEMA_VERSION >= 5);
   const v4 = migrated(4);
   const v5 = migrated(5);
   const versions = (db) => rows(db, 'SELECT version FROM coord_schema ORDER BY version').map((r) => r.version);

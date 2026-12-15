@@ -76,7 +76,8 @@ export async function redeemBootstrapCode(binding, cred, input) {
       { error: 'code_invalid', sql: "c.id IS NOT NULL AND c.rid = @actor_rid AND c.state = 'outstanding' "
         + `AND c.expires_at > clock.now AND ${notVoided('c.id')}` },
       { error: 'kind_initialized', sql: `NOT ${kindInitialized('@scope_kind')}` },
-      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_roles WHERE id = @grant_id)' },
+      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_roles WHERE id = @grant_id) '
+        + 'AND NOT EXISTS (SELECT 1 FROM coord_project_roles WHERE id = @grant_id)' },
     ],
     effects: EFFECTS, post: POST,
   });

@@ -183,7 +183,7 @@ test('BI1 an operator enrollment code: the code once, its digest stored under a 
   const ev = out.internal.event;
   assert.deepEqual(get(d1, 'SELECT * FROM coord_codes'), { id: x.code_id, digest: await codeDigest(x.code), type: 'enrollment',
     kind: KIND_A, role: null, rid: null, issuer_grant: null, issue_event: ev.id, issued_at: T0, expires_at: T0 + COORD.ttl.enrollment,
-    state: 'outstanding', closed_at: null, close_event: null });
+    state: 'outstanding', closed_at: null, close_event: null, project_id: null });
   assert.deepEqual(get(d1, 'SELECT actor, action, subject, kind, role, code_id, grant_id, commitment, at FROM coord_events'),
     { actor: 'bootstrap', action: 'bootstrap_issue', subject: null, kind: KIND_A, role: null, code_id: x.code_id, grant_id: null,
       commitment: null, at: T0 });
@@ -230,7 +230,7 @@ test('BI3 issuance refusals change nothing: kind, initialization, bound identity
   states.restrict(d1, C, 'kind_b');
   assert.equal((await opBoot(d1, { rid: C })).internal.outcome, 'applied');
   // The exact schema is checked inside the transaction, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (6)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (7)');
   await unchanged(d1, () => opEnroll(d1, { kind: 'kind_z' }), refused('coord_schema_mismatch'));
 });
 
@@ -550,8 +550,8 @@ test('BZ1 the 008C.2 modules: imports, no logging or network, off every route; B
   }
   assert.equal([...issue.matchAll(/by: BOOTSTRAP/g)].length, 3);
   // No module writes a registry, and the migrations stay as committed: 008C.2 adds none, 008D.1 adds 0004 (IR1), 008E.1a
-  // adds 0005 (PJ12).
+  // adds 0005 (PJ12), 008E.1b adds 0006 (PX1).
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
     ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
-      '0005_projects_membership.sql']);
+      '0005_projects_membership.sql', '0006_project_roles.sql']);
 });
