@@ -1,7 +1,8 @@
 // canon-v1 (contracts/canon-v1/README.md). G1-G4: the historical golden vectors, kept byte for byte, and the
 // hand-written oracle of their generator. G5: the safety and boundary rules approved for the relay module on
 // 2026-12-06 (A1 strict bytes, A2 JSON values only, A3 depth 32), which the vectors predate. G6: the module is on no
-// request path and its hashes are not WIRE hashes. Node/V8 evidence only: no Workers runtime, no D1.
+// request path, only the scientific content module (coord-content.js, 008E.2) imports it, and its hashes are not WIRE
+// hashes. Node/V8 evidence only: no Workers runtime, no D1.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -277,22 +278,31 @@ test('G5 depth: a root container is depth 1, scalars add none, 32 is accepted an
 
 // G6: separation from the request path and from WIRE hashing
 
-test('G6 no module on the route graph imports canon.js, and its hashes are not WIRE hashes', async () => {
+test('G6 no module on the route graph reaches canon.js; only the scientific content module uses it; not WIRE hashes', async () => {
   const dir = new URL('../public/_worker.js/', import.meta.url);
+  const source = (file) => readFileSync(new URL(file, dir), 'utf8');
   const reached = new Set();
   const todo = ['index.js'];
   while (todo.length) {
     const file = todo.pop();
     if (reached.has(file)) continue;
     reached.add(file);
-    const source = readFileSync(new URL(file, dir), 'utf8');
-    for (const m of source.matchAll(/\bfrom\s+['"]\.\/([\w.-]+\.js)['"]/g)) todo.push(m[1]);
+    for (const m of source(file).matchAll(/\bfrom\s+['"]\.\/([\w.-]+\.js)['"]/g)) todo.push(m[1]);
   }
   assert.ok(reached.has('relay.js') && reached.has('sign.js')); // the walk follows the real graph
-  assert.ok(!reached.has('canon.js'));
-  for (const file of readdirSync(dir).filter((f) => f !== 'canon.js')) {
-    assert.doesNotMatch(readFileSync(new URL(file, dir), 'utf8'), /canon/);
-  }
+  for (const file of ['canon.js', 'coord-content.js', 'coord-subjects.js']) assert.ok(!reached.has(file), file);
+  // The one exception (008E Phase A D-E6, approved 2026-12-13; 008E.2), narrowed to the approved module alone:
+  // coord-content.js validates and hashes a scientific version's content. Every other worker module, WIRE, the research
+  // credential, request fingerprints, codes, the store, the runner and every operation included, neither imports canon.js
+  // nor contains the text.
+  const named = ['canon.js', 'coord-content.js'];
+  for (const file of readdirSync(dir).filter((f) => !named.includes(f))) assert.doesNotMatch(source(file), /canon/, file);
+  const importers = (target) => readdirSync(dir).filter((f) => source(f).includes(`from './${target}'`)).sort();
+  assert.deepEqual(importers('canon.js'), ['coord-content.js']);
+  assert.deepEqual(importers('coord-content.js'), ['coord-subjects.js']);
+  for (const file of readdirSync(dir)) assert.doesNotMatch(source(file), /\bimport\(|require\(/, file); // no other way in
+  assert.deepEqual([...source('coord-content.js').matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(),
+    ['canon.js', 'coord-fields.js', 'coord-store.js', 'sign.js']);
   // A WIRE relay_ref hashes the raw body bytes as bare hex; canon-v1 hashes the canonical bytes, prefixed.
   const body = '{"b":1, "a":2}';
   assert.equal(await sha256(JSON.parse(body)), `sha256:${hex('{"a":2,"b":1}')}`);

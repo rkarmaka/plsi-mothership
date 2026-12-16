@@ -1,5 +1,5 @@
-// The static domain registry skeleton (008E.1a, coord-domains.js) over the node:sqlite D1 fake: what a definition may
-// say (DM1, DM2), the registry and its lookup (DM3), the SQL the kernel builds from a menu (DM4), missing and unknown
+// The static domain registry (008E.1a skeleton, 008E.2 scientific choices; coord-domains.js) over the node:sqlite D1
+// fake: what a definition may say (DM1, DM2), the registry and its lookup (DM3), the SQL the kernel builds from a menu (DM4), missing and unknown
 // domain configuration failing closed for every operation (DM5), bypass attempts by a trusted caller's other registry
 // or by a request (DM6), and the module's source (DM7). The kinds and domains are synthetic (coord-synthetic.js); no
 // production kind is registered. Evidence: node:sqlite, one call at a time.
@@ -10,31 +10,42 @@ import { allowed, defineDomain, domainFor, registry } from '../public/_worker.js
 import { createProject } from '../public/_worker.js/coord-projects.js';
 import { acceptOffer, cancelOffer, leaveProject, offerMembership, removeMember }
   from '../public/_worker.js/coord-membership.js';
-import { A, B, C, DOMAINS, K, OPEN, OWNED, S, SHARED, applied, count, cred, get, nonce, refused, unchanged, world }
+import { createSubject, createVersion } from '../public/_worker.js/coord-subjects.js';
+import { A, B, C, DOMAINS, K, OPEN, OWNED, S, SHARED, applied, count, cred, doc, get, nonce, refused, unchanged, world }
   from './coord-synthetic.js';
 
 const ID = (p) => `${p}_${'0'.repeat(32)}`;
-const valid = () => ({ kind: 'syn_x', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'] });
+const valid = () => ({ kind: 'syn_x', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'],
+  author: ['owner'], attribution: 'participants', artifacts: 'none' });
+const menus = (d) => ({ ...d, create: [...d.create], offer: [...d.offer], remove: [...d.remove], author: [...d.author] });
 
-test('DM1 a definition: exactly kind, ownership and three menus; the result is frozen, branded and a copy', () => {
+test('DM1 a definition: exactly kind, ownership, four menus and two choices; the result is frozen, branded and a copy', () => {
   const def = valid();
   const d = defineDomain(def);
-  assert.ok(Object.isFrozen(d) && Object.isFrozen(d.create) && Object.isFrozen(d.offer) && Object.isFrozen(d.remove));
-  assert.deepEqual({ ...d, create: [...d.create], offer: [...d.offer], remove: [...d.remove] }, def);
+  assert.ok([d, d.create, d.offer, d.remove, d.author].every(Object.isFrozen));
+  assert.deepEqual(menus(d), def);
   def.create.push('kind_steward'); // the definition's own arrays are not kept
-  assert.deepEqual([...d.create], ['any']);
+  def.author.push('member');
+  assert.deepEqual([[...d.create], [...d.author]], [['any'], ['owner']]);
   // Each synthetic domain as declared, communal ones without an owner entry.
-  assert.deepEqual([OWNED, OPEN, SHARED].map((x) => [x.kind, x.ownership, [...x.create], [...x.offer], [...x.remove]]), [
-    ['syn_owned', 'owner_led', ['any'], ['owner'], ['owner', 'kind_steward']],
-    ['syn_open', 'communal', ['kind_steward'], ['kind_steward'], ['kind_steward']],
-    ['syn_shared', 'owner_led', ['kind_steward'], ['owner', 'kind_steward'], ['owner']]]);
-  // Every allowed combination defines; the menus are fixed lists.
+  assert.deepEqual([OWNED, OPEN, SHARED].map((x) => [x.kind, x.ownership, [...x.create], [...x.offer], [...x.remove],
+    [...x.author], x.attribution, x.artifacts]), [
+    ['syn_owned', 'owner_led', ['any'], ['owner'], ['owner', 'kind_steward'], ['owner', 'member'], 'participants', 'referenced'],
+    ['syn_open', 'communal', ['kind_steward'], ['kind_steward'], ['kind_steward'], ['member'], 'none', 'none'],
+    ['syn_shared', 'owner_led', ['kind_steward'], ['owner', 'kind_steward'], ['owner'], ['owner'], 'participants', 'none']]);
+  // Every allowed combination defines; the menus and choices are fixed lists.
   for (const create of [['any'], ['kind_steward'], ['any', 'kind_steward']]) {
     for (const offer of [['owner'], ['kind_steward'], ['kind_steward', 'owner']]) {
       defineDomain({ ...valid(), create, offer, remove: ['kind_steward'] });
     }
   }
-  defineDomain({ kind: 'syn_y', ownership: 'communal', create: ['any'], offer: ['kind_steward'], remove: ['kind_steward'] });
+  for (const author of [['owner'], ['member'], ['member', 'owner']]) {
+    for (const attribution of ['participants', 'none']) {
+      for (const artifacts of ['referenced', 'none']) defineDomain({ ...valid(), author, attribution, artifacts });
+    }
+  }
+  defineDomain({ kind: 'syn_y', ownership: 'communal', create: ['any'], offer: ['kind_steward'], remove: ['kind_steward'],
+    author: ['member'], attribution: 'participants', artifacts: 'referenced' });
 });
 
 test('DM2 a definition with SQL, guards, effects, code, another field or a malformed choice is refused at definition', () => {
@@ -42,7 +53,8 @@ test('DM2 a definition with SQL, guards, effects, code, another field or a malfo
   // Anything that could carry SQL, executable code or a policy the kernel does not own, as an extra field.
   for (const [k, v] of [['guards', { offer: [{ error: 'x', sql: '1' }] }], ['effects', []], ['sql', 'DELETE FROM coord_projects'],
     ['check', () => null], ['owner', A], ['policy', 'open'], ['qualifying', ['1']], ['outbox', []], ['admin', ['any']],
-    ['subjectTypes', []], ['review', { minimum: 0 }]]) refusedDef({ ...valid(), [k]: v }, `extra ${k}`);
+    ['subjectTypes', []], ['review', { minimum: 0 }], ['content', { maxBytes: 1 << 20, check: () => null }],
+    ['contributors', 50], ['verified', true], ['digest', 'client']]) refusedDef({ ...valid(), [k]: v }, `extra ${k}`);
   for (const k of Object.keys(valid())) {
     const def = valid();
     delete def[k];
@@ -57,12 +69,21 @@ test('DM2 a definition with SQL, guards, effects, code, another field or a malfo
   for (const ownership of ['owner', 'shared', 'none', '', null, true]) refusedDef({ ...valid(), ownership }, `ownership ${ownership}`);
   for (const [op, menu] of [['create', []], ['create', ['owner']], ['create', ['any', 'any']], ['create', 'any'],
     ['create', ['admin']], ['offer', ['any']], ['offer', ['member']], ['offer', []], ['offer', [null]], ['remove', ['any']],
-    ['remove', ['self']], ['remove', ['owner', 'owner']], ['remove', { 0: 'owner', length: 1 }]]) {
+    ['remove', ['self']], ['remove', ['owner', 'owner']], ['remove', { 0: 'owner', length: 1 }],
+    // 008E.2: authorship comes from participation, never from a role or from every identity of the kind
+    ['author', []], ['author', ['any']], ['author', ['kind_steward']], ['author', ['steward']], ['author', ['reviewer']],
+    ['author', ['participant']], ['author', ['member', 'member']], ['author', 'member'],
+    ['attribution', 'any'], ['attribution', 'members'], ['attribution', ['participants']], ['attribution', ''],
+    ['attribution', null], ['artifacts', 'verified'], ['artifacts', 'all'], ['artifacts', true], ['artifacts', null],
+    ['artifacts', ['referenced']]]) {
     refusedDef({ ...valid(), [op]: menu }, `${op} ${JSON.stringify(menu)}`);
   }
   // A communal domain has no owner to name.
-  for (const [offer, remove] of [[['owner'], ['kind_steward']], [['kind_steward'], ['owner']], [['owner', 'kind_steward'],
-    ['kind_steward']]]) refusedDef({ ...valid(), ownership: 'communal', offer, remove }, 'communal owner');
+  for (const [offer, remove, author] of [[['owner'], ['kind_steward'], ['member']], [['kind_steward'], ['owner'], ['member']],
+    [['owner', 'kind_steward'], ['kind_steward'], ['member']], [['kind_steward'], ['kind_steward'], ['owner']],
+    [['kind_steward'], ['kind_steward'], ['member', 'owner']]]) {
+    refusedDef({ ...valid(), ownership: 'communal', offer, remove, author }, 'communal owner');
+  }
 });
 
 test('DM3 a registry holds branded domains only, one per kind; the lookup refuses a look-alike and answers null for no domain', () => {
@@ -74,7 +95,7 @@ test('DM3 a registry holds branded domains only, one per kind; the lookup refuse
   assert.equal(domainFor(reg, 'syn_open'), null);
   assert.equal(domainFor(registry(), 'syn_owned'), null);
   // A copy, a clone, a spread or a hand-built object is not a domain; the same kind twice is refused.
-  for (const fake of [{ ...d }, structuredClone({ ...d, create: [...d.create], offer: [...d.offer], remove: [...d.remove] }),
+  for (const fake of [{ ...d }, structuredClone(menus(d)),
     Object.create(d), Object.freeze({ ...valid() }), valid(), null]) {
     assert.throws(() => registry(fake), TypeError);
   }
@@ -97,7 +118,13 @@ test('DM4 a menu becomes kernel SQL: the fixed entry conditions only, combined w
   assert.equal(allowed(OPEN, 'create'), `(${steward})`);
   assert.equal(allowed(OWNED, 'remove'), `((p.owner IS @actor_rid) OR ${steward})`);
   assert.equal(allowed(SHARED, 'offer'), `((p.owner IS @actor_rid) OR ${steward})`);
-  for (const op of ['join', 'leave', 'accept', 'cancel', 'review', '', 'toString', '__proto__']) {
+  // 008E.2: authorship is the project's owner or a live member of the project p, never a role.
+  const member = '(EXISTS (SELECT 1 FROM coord_memberships WHERE project_id = p.id AND rid = @actor_rid AND ended_at IS NULL))';
+  assert.equal(allowed(OWNED, 'author'), `((p.owner IS @actor_rid) OR ${member})`);
+  assert.equal(allowed(OPEN, 'author'), `(${member})`);
+  assert.equal(allowed(SHARED, 'author'), '((p.owner IS @actor_rid))');
+  for (const op of ['join', 'leave', 'accept', 'cancel', 'review', '', 'toString', '__proto__', 'attribution', 'artifacts',
+    'decide', 'consent', 'version']) {
     assert.throws(() => allowed(OWNED, op), TypeError, op);
   }
   for (const d of [{ ...OWNED }, valid(), null]) assert.throws(() => allowed(d, 'create'), TypeError);
@@ -113,6 +140,10 @@ test('DM5 missing or unknown domain configuration fails closed for every operati
     ['accept', (c, reg) => acceptOffer(d1, reg, c, { kind, project_id: project, offer_id: ID('i'), nonce: nonce() })],
     ['leave', (c, reg) => leaveProject(d1, reg, c, { kind, project_id: project, membership_id: ID('m'), nonce: nonce() })],
     ['remove', (c, reg) => removeMember(d1, reg, c, { kind, project_id: project, rid: C, membership_id: ID('m'), nonce: nonce() })],
+    ['subject', (c, reg) => createSubject(d1, reg, c, { kind, project_id: project, content: doc({ a: 1 }), contributors: [],
+      nonce: nonce() })],
+    ['version', (c, reg) => createVersion(d1, reg, c, { kind, project_id: project, subject_id: ID('o'), parent: ID('v'),
+      content: doc({ a: 1 }), contributors: [], nonce: nonce() })],
   ];
   const b = await cred(B);
   // syn_bare is registered and initialized but has no domain; syn_none is in neither the registry nor coord_kinds; an
@@ -139,7 +170,7 @@ test('DM6 neither another registry nor a request can change a kind\'s ownership 
   // A trusted caller passing another registry that declares syn_owned communal cannot mix policies in the kind: the
   // guard holds, but 0005's one-policy rule aborts the batch before commit, so it reads as unknown and nothing changes.
   const flipped = registry(defineDomain({ kind: K.owned, ownership: 'communal', create: ['any'], offer: ['kind_steward'],
-    remove: ['kind_steward'] }));
+    remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none' }));
   await unchanged(d1, async () => createProject(d1, flipped, await cred(C), { kind: K.owned, nonce: nonce() }),
     refused('outcome_unknown'));
   // A request names no domain, owner, policy or menu: such a field makes the whole request bad_request, before any store
@@ -174,10 +205,12 @@ test('DM7 coord-domains.js: its imports, no SQL from outside, no code loading, n
     for (const m of source(f).matchAll(/\bfrom\s+['"]\.\/([\w.-]+\.js)['"]/g)) todo.push(m[1]);
   }
   assert.ok(reached.has('relay.js') && reached.has('coord.js'));
-  for (const f of ['coord-domains.js', 'coord-projects.js', 'coord-membership.js']) assert.ok(!reached.has(f), f);
+  for (const f of ['coord-domains.js', 'coord-projects.js', 'coord-membership.js', 'coord-subjects.js']) {
+    assert.ok(!reached.has(f), f);
+  }
   // No production domain: the operations import only the lookup and the menu SQL, never the means to define or collect a
   // domain, and nothing else names the registry module.
-  for (const f of ['coord-projects.js', 'coord-membership.js']) {
+  for (const f of ['coord-projects.js', 'coord-membership.js', 'coord-subjects.js']) {
     assert.match(source(f), /^import \{ allowed, domainFor \} from '\.\/coord-domains\.js';$/m, f);
     const code = source(f).split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n'); // comments aside
     assert.doesNotMatch(code, /defineDomain|registry\(/, f);

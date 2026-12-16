@@ -1,7 +1,9 @@
 // Synthetic domains, a test world and a forced random draw for the 008E tests only (coord-domains, coord-projects,
-// coord-membership; 008E.1b: coord-project-roles, coord-project-rules, with the project-role operations below). No production kind is registered anywhere: these kinds exist only in the node:sqlite fake (d1.js),
-// inserted into coord_kinds by the test schema, as the earlier suites insert kind_a to kind_c. Secrets, ids and handles
-// are synthetic. Evidence: node:sqlite and Node's WebCrypto, one call at a time; competing requests are interleaved
+// coord-membership; 008E.1b: coord-project-roles, coord-project-rules, with the project-role operations below; 008E.2:
+// coord-content, coord-subjects, coord-subject-rules, with the subject and version operations below). No production
+// kind is registered anywhere: these kinds exist only in the node:sqlite fake (d1.js), inserted into coord_kinds by the
+// test schema, as the earlier suites insert kind_a to kind_c. Secrets, ids, handles and scientific content are
+// synthetic. Evidence: node:sqlite and Node's WebCrypto, one call at a time; competing requests are interleaved
 // sequentially, never concurrent.
 //   syn_owned   owner-led: any identity creates; the owner offers; the owner or a kind steward removes
 //   syn_open    communal: kind stewards create, offer and remove; no owner
@@ -18,6 +20,10 @@ import { redeemBootstrapCode } from '../public/_worker.js/coord-bootstrap.js';
 import { redeemRoleCode } from '../public/_worker.js/coord-roles.js';
 import { cancelProjectRoleCode, issueProjectRoleCode, redeemProjectRoleCode, renounceProjectRole, revokeProjectRole }
   from '../public/_worker.js/coord-project-roles.js';
+import { createProject } from '../public/_worker.js/coord-projects.js';
+import { acceptOffer, offerMembership } from '../public/_worker.js/coord-membership.js';
+import { createSubject, createVersion } from '../public/_worker.js/coord-subjects.js';
+import { dumps } from '../public/_worker.js/canon.js';
 import { credential } from '../public/_worker.js/research-auth.js';
 
 export const T0 = 1_700_000_000;
@@ -31,13 +37,17 @@ export const nonce = () => randomBytes(16).toString('hex');
 export const refused = (error) => ({ ok: false, error });
 export const UNKNOWN = refused('outcome_unknown');
 
+// 008E.2 scientific choices (author, attribution, artifacts): syn_owned lets the owner and members author, attribute
+// participants and reference external artifacts; syn_open (communal) lets members author, attributes nobody else and
+// allows no artifact reference; syn_shared lets only the owner author, attributing participants, no artifacts.
 export const OWNED = defineDomain({ kind: 'syn_owned', ownership: 'owner_led', create: ['any'], offer: ['owner'],
-  remove: ['owner', 'kind_steward'] });
+  remove: ['owner', 'kind_steward'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'referenced' });
 export const OPEN = defineDomain({ kind: 'syn_open', ownership: 'communal', create: ['kind_steward'],
-  offer: ['kind_steward'], remove: ['kind_steward'] });
+  offer: ['kind_steward'], remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none' });
 export const SHARED = defineDomain({ kind: 'syn_shared', ownership: 'owner_led', create: ['kind_steward'],
-  offer: ['owner', 'kind_steward'], remove: ['owner'] });
-const NEW = defineDomain({ kind: 'syn_new', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'] });
+  offer: ['owner', 'kind_steward'], remove: ['owner'], author: ['owner'], attribution: 'participants', artifacts: 'none' });
+const NEW = defineDomain({ kind: 'syn_new', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'],
+  author: ['owner', 'member'], attribution: 'participants', artifacts: 'none' });
 export const DOMAINS = registry(OWNED, OPEN, SHARED, NEW);
 export const K = Object.freeze({ owned: 'syn_owned', open: 'syn_open', shared: 'syn_shared', fresh: 'syn_new',
   bare: 'syn_bare' });
@@ -193,3 +203,32 @@ export async function appointP(d1, issuer, p, r, role, kind = K.owned) {
   const code = await applied(issueP(d1, issuer, p, r, role, { kind }));
   return (await applied(redeemP(d1, r, p, role, code.code, { kind }))).grant_id;
 }
+
+// 008E.2: scientific content as canonical text (the test builds a document with canon.js dumps; the relay reads only
+// text), membership through the operations, and the subject and version operations, each with a fresh nonce unless the
+// options name one, in syn_owned unless they name a kind, attributing nobody unless a list is given.
+export const doc = (value) => dumps(value);
+export const memberRev = (d1, p, r) => get(d1, 'SELECT (SELECT count(*) + count(closed_at) FROM coord_member_offers '
+  + 'WHERE project_id = ?1 AND rid = ?2) + (SELECT count(*) + count(ended_at) FROM coord_memberships WHERE project_id = ?1 '
+  + 'AND rid = ?2) AS n', p, r).n;
+// r joins project p on an offer by `by` (the owner, or a kind steward where the domain lets one offer). Its membership id.
+export async function member(d1, by, p, r, kind = K.owned) {
+  const o = (await applied(offerMembership(d1, DOMAINS, await cred(by), { kind, project_id: p, rid: r,
+    rev: memberRev(d1, p, r), nonce: nonce() }))).offer_id;
+  return (await applied(acceptOffer(d1, DOMAINS, await cred(r), { kind, project_id: p, offer_id: o,
+    nonce: nonce() }))).membership_id;
+}
+export const project = async (d1, by, kind = K.owned) => (await applied(createProject(d1, DOMAINS, await cred(by),
+  { kind, nonce: nonce() }))).project_id;
+export async function subjectS(d1, by, p, content, { kind = K.owned, tv = 1, binding = d1, contributors = [],
+  ...over } = {}) {
+  return createSubject(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, content, contributors,
+    nonce: nonce(), ...over });
+}
+export async function versionS(d1, by, p, o, parent, content, { kind = K.owned, tv = 1, binding = d1,
+  contributors = [], ...over } = {}) {
+  return createVersion(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, subject_id: o, parent, content,
+    contributors, nonce: nonce(), ...over });
+}
+// The head of subject o, as an authorized read would give it: the version with the highest number.
+export const head = (d1, o) => get(d1, 'SELECT id, n FROM coord_versions WHERE subject_id = ?1 ORDER BY n DESC LIMIT 1', o);

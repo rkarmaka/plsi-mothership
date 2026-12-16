@@ -12,12 +12,16 @@ export const LIMITS = { install: 10, professional: 30, forward: 200, ack: 60, jo
 // and project-creation quotas, and the reason codes. The quotas are initial policy, not scientific rules: they may
 // change without a migration. migrations/0003 caps each code type at its lifetime here, and migrations/0005 the
 // offer's (72 hours, decided 2026-12-13); a longer lifetime needs a migration too. projectsPerCreator (10, decided
-// 2026-12-13) counts every project an identity has created in a kind: nothing closes a project yet.
+// 2026-12-13) counts every project an identity has created in a kind: nothing closes a project yet. contributors (20,
+// decided 2026-12-15; 008E.2): the identities one scientific version may attribute besides its creator, who is always
+// recorded; migrations/0007 caps a version at 21 contributor rows, so a higher value needs a migration, and the list
+// travels as one bound value of at most 1 KiB (D11), which holds 27 ids at most.
 export const COORD = Object.freeze({
   ttl: Object.freeze({ enrollment: 7 * DAY, role: 72 * HOUR, bootstrap: 24 * HOUR, offer: 72 * HOUR }),
   recovery: 15 * 60,
   quota: Object.freeze({ enrollmentPerGrant: 10, rolePerGrant: 10, rolePerTarget: 1, bootstrapPerKind: 3,
     operatorEnrollmentPerKind: 3, projectsPerCreator: 10 }),
+  limits: Object.freeze({ contributors: 20 }),
   // The reason codes a restriction (by a kind steward) and a suspension (by the operator) may record: fixed lists
   // (D7; contents decided 2026-12-12). Policy, not schema: a list may change without a migration, but every code must
   // keep migration 0004's format, 1 to 32 of [a-z_]. A reason is stored on its record, never on the event.

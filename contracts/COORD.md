@@ -4,14 +4,14 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-15, 008E.1b).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-15, 008E.2).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0006 (schema version 6): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration skeleton (§4.1; no domain is registered); the storage adapter (§11); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3) |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0007 (schema version 7): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration (§4.1, §4.7; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7) |
 | Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
-| Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision), and audit reads (O13) |
-| Not implemented: kernel and services | the rest of the shared scientific kernel (subjects and versions, reviews, consent and decisions, domain guards and transactional effects: 008E.2 to 008E.4; §1.3, O15), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
+| Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision; subjects, version heads, versions with their content and contributors), and audit reads (O13) |
+| Not implemented: kernel and services | the rest of the shared scientific kernel (reviews, consent and decisions, domain guards and transactional effects: 008E.3 and 008E.4; §1.3, O15), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
 | Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item and gates P1, P2 and P5 (§15) are open; concurrency is shown only by sequential interleaving on node:sqlite |
 | Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
@@ -231,7 +231,9 @@ The rules:
   never a stand-in owner) and who may create projects, offer membership and remove members. A request never selects or
   overrides the domain or its policy. A registered kind with no domain definition fails closed. A domain never bypasses
   identity, scope, authorization or transaction protections, and clients supply no SQL, guard or code. Creation is
-  bounded by a per-creator quota counted inside the transaction (§17).
+  bounded by a per-creator quota counted inside the transaction (§17). [008E.2] For scientific records it also chooses,
+  from fixed menus, who may author subjects and versions (the owner, live members, or both), whom a version may
+  attribute (current participants, or nobody) and whether a version may reference external artifacts (§4.7).
 
 ### 4.2 Roles [POLICY]
 
@@ -463,6 +465,79 @@ roles. A membership confers no role, and a role confers no membership. The rules
   offer and, for a steward's offer, the exact steward grant it went through has not ended. It reuses the offer's recorded
   numbers and grant, adds no state and changes no 0005 object; the domain-menu part of an offer's standing stays with the
   acceptance guard. Owner-issued and steward-issued offers whose issuer stands are unaffected.
+
+### 4.7 Scientific subjects and versions [POLICY, 008E Phase A D-E5 to D-E9 (2026-12-13) and the 008E.2 decisions and final review (2026-12-15); local since 008E.2]
+
+The subject-independent scientific record (migration 0007, `relay/public/_worker.js/coord-subjects.js` and
+`coord-content.js`; details in relay/README.md, 008E.2). No review, consent, decision, publication or external effect.
+
+- **Subject.** A permanent record (`o_`, random, relay-minted) in one project, of that project's kind for ever, created
+  with its version 1 by one `subject_create` event. It is never a task, a ticket or a claim, and the kernel gives it no
+  domain meaning (manuscript, compound, experiment, claim); it carries no type (decided 2026-12-15: a later migration
+  adds one with the first domain that needs it).
+- **Version.** Immutable (`v_`, random): its subject, number `n`, exact `parent`, content digest, stored content,
+  contributors and creator are fixed by its creating event; nothing is updated or deleted, and a correction is a new
+  version. History is linear: version `n > 1` names as parent the exact version `n − 1` of the same subject, and no two
+  versions share a parent or a number. The head (current version) is the highest number, derived and never stored, so
+  superseding a version changes no row. No branching, merging or version-control system.
+- **Identity (D-E5, D-E6, D-E7).** Record ids are random and separate from content identity. Content identity is the
+  relay's digest: `sha256:` and the lowercase hex SHA-256 of the version's canon-v1 content text (§13), computed by the
+  relay from exactly the text it stores. No request carries a digest: no client computes an authoritative digest before a
+  conforming Python canon-v1 passes the vectors, the A1–A3 cases and a differential fuzz. Equal content never makes two
+  records one: two versions or subjects may have the same digest and keep their own ids.
+- **Content.** One canon-v1 document, a JSON object, sent as its canonical text and read strictly (A1–A3, never
+  repaired), at most 16,384 UTF-8 bytes, stored inline with its version through the storage adapter's one exemption
+  (§11).
+- **Content and digest integrity (final review).** The strict read, the size, the digest, the stored value and the
+  post-condition's comparison all come from one validated text that cannot change. Before commit, the stored body must
+  equal that text byte for byte, compared through ordinary bound pieces, so no other body commits under the digest. The
+  relay alone computes the SHA-256 (the trusted hashing boundary). The database verifies no cryptographic hash; it
+  enforces structure: one content row per version, from that version's creating event, a JSON object within the limit,
+  declaring the artifact count the version records.
+- **Who may create (decided 2026-12-15).** The kind's domain chooses from a fixed `author` menu: the project's owner,
+  its live members, or both. Authorship comes from participation, never from a role: a kind or project reviewer or
+  steward who is neither the owner nor a member authors nothing, and authoring confers no role. No entry lets every
+  identity of the kind author (deferred to a domain review). Any allowed participant may create the next version of any
+  subject in the project. The database independently requires the creator to be the owner or a live member.
+- **Contributors (D-E8; limit decided 2026-12-15).** Each version records its contributor set in its own creating
+  event: its creator (`creator`: the authenticated identity that created it) and up to 20 identities it attributes
+  (`attributed`), never more than the version declares. Under the domain's `attribution` choice an attributed identity is,
+  when the version is created, the project's owner or a live member, active and unrestricted in the kind
+  (`participants`), or nobody may be attributed (`none`); a creator cannot attach arbitrary identities, reviewers
+  included. Naming a contributor is the creator's claim: not the named identity's authentication, approval or consent
+  (008E.3), and no endorsement; no artificial identity stands for an unidentified person (such credit lives in the
+  domain's content). Before commit the set must be exactly the intended one: the creator once as `creator`, each listed
+  identity once as `attributed`, nobody else, the recorded count equal. A count alone never suffices. At commit it is
+  sealed: no later row, not even through the version's own historical event, and nothing is replaced, updated or
+  deleted. Departure, removal, suspension, restriction or revocation of a contributor leaves it as recorded. 008E.3
+  excludes every contributor of the exact version from its review and decision.
+- **Historical participation.** The records let 008E.3 tell apart: the owner (`coord_projects.owner`), current and
+  former members (`coord_memberships`), a version's creator and attributed contributors, contributors of earlier
+  versions of the subject, and kind-wide and project-scoped review authority (`coord_project_authority`, by source).
+  Leaving a project erases no contribution. Independence and quorum count distinct research identities, never rows or
+  grants. Which former members or other conflicts exclude a reviewer is domain policy for 008E.3; nothing here decides it.
+- **External artifacts (D-E9).** A version's content may declare references to external files (`artifacts`: name,
+  locator, the expected raw-file digest `bytes_sha256` as bare hex, size and media type) where the domain's `artifacts`
+  choice allows it. A reference and its expected digest are declarations, covered by the content digest; they are not a
+  verified digest, an immutable snapshot or verified availability, and no field can claim any of those. The relay
+  fetches, freezes and verifies nothing. A locator is an unverified reference, never an instruction to fetch or trust a
+  resource; trusted locator handling, access control and snapshot verification are 008F. References change only with a
+  new version. The version records how many references it declares, and a version that declares any cannot be
+  scientifically accepted until the verification of 008F exists (enforced by 008E.3).
+- **Expected state and replays (§10.1).** A version names its exact parent, compared with the head inside the
+  transaction (`state_changed` when another version came first), so a request built on version A never becomes a
+  successor of version B; the database's uniqueness rules refuse a second successor on their own. `no_change`
+  (approved at the final review) refuses only an immediate successor with its parent's digest and the parent's whole
+  contributor set: the same creator and the same attributed identities. The same content with another valid
+  contributor set, changed content, and a return to an older version's content each make a new version. Other
+  subjects may hold identical content: a digest is never a record identifier, and there is no global digest
+  uniqueness. A committed request is acknowledged from its event, naming its own subject
+  and version, while the caller is authenticated, active and unrestricted, and may still author; it creates nothing and
+  moves no head, and a refused acknowledgement does not tell whether the original committed.
+- **Not here.** Reviews, consent, decisions, withdrawal, publication, external effects, the outbox, tasks, claims,
+  leases, leaderboards and every Gazette and Geroprotectors capability. No operator, bootstrap or enrollment principal
+  creates a scientific record. No per-project or per-identity version quota locally: version quotas and storage-abuse
+  prevention are endpoint-readiness requirements (O14).
 
 ## 5. Last-steward protection (ID-2) [POLICY]
 
@@ -901,7 +976,7 @@ the change: both commit, or neither does.
 | event id | `e_` and 32 lowercase hex digits, from 16 random bytes (D10) |
 | at | the service timestamp |
 | actor | the research id, or an explicit `bootstrap` or `operator` marker |
-| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b) |
+| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b); `subject_create`, `version_create` (0007, 008E.2) |
 | target | the affected research id, code id or scope |
 | scope | `kind:<k>` or `project:<id>`; none for an event that concerns a whole identity |
 | detail | the minimal transition: role and scope, old and new credential version, code type and code id |
@@ -1156,6 +1231,15 @@ ASCII(domain) || 0x00 || for each field, in order: uint32 big-endian (UTF-8 byte
 | code digest of `plsc1-e-000102030405060708090a0b0c0d0e0f` | `b5cf3b185d5bb835f64e2bb5c805b1230ecdfd1d0829f8ce31be7e84bd1263af` |
 | fingerprint of action `code_issue`, principal `r_00112233445566778899aabbccddeeff`, scope `kind:kind_a`, parameters `a` = −12, `b` = the empty string, `c` = U+00E9 U+1F600 | `c64795d669606447470903b9aae8e8183fae4209d86be78a616f4b3ba805d7da` |
 
+[008E.2, local] Scientific subjects and versions (§4.7) follow the same request identity. A subject's fingerprint
+holds its project, the relay's content digest and the attributed contributors as one canonical list (ascending, distinct
+research ids, the only spelling accepted); a version's adds the subject and its exact parent. The content enters only
+through its digest. A version names its exact parent, the expected state, compared with the subject's head inside the
+transaction; competing or stale successors are `state_changed`, and the database's uniqueness of (subject, number) and
+of parent refuses a second successor whatever the guard said. Numbers, never times, order versions. A replay needs the
+runner's checks and the domain's author menu now; the parent, the head and contributor eligibility are consumed by the
+change and are not replay checks.
+
 ## 11. What the storage-adapter proposal may rely on [DIRECTION]
 
 - One authoritative transaction per protected mutation, holding the §3.4 checks, the operation's guard, the change and
@@ -1167,8 +1251,12 @@ ASCII(domain) || 0x00 || for each field, in order: uint32 big-endian (UTF-8 byte
   authority, single use of a code, once-only initialization, and the last-steward guard.
 - node:sqlite is the only local test store for now (Task 007 decision D6), and its results are labelled as
   node:sqlite evidence. Atomicity in production needs P2 [VERIFY].
-- Not yet available to rely on: the version, review, decision and shared transaction interfaces (§1.3), recovery
-  (§7), and the Gazette and Geroprotectors capabilities (DOMAIN). Request identity and the protected change (§10.1)
+- Not yet available to rely on: the review, decision and shared transaction interfaces (§1.3), recovery (§7), and the
+  Gazette and Geroprotectors capabilities (DOMAIN). The version interface exists locally since 008E.2 (§4.7).
+- [008E.2, D-E6] The one exemption from the 1 KiB bound-value limit (D11, O14): a scientific version's validated
+  content, at most 16,384 UTF-8 bytes, bound only through the adapter's opaque content value and only as `@content` of
+  the content insert. Every other bound string keeps the 1 KiB limit, under any name; the 100-name, 100,000-byte SQL
+  and 16-statement limits are unchanged. Large bound values on deployed D1 are P3 [VERIFY]. Request identity and the protected change (§10.1)
   exist locally since 008C.1, and rotation recovery (§9.4) since 008D.3, as an operation library on no route.
 
 ## 12. Consolidation 06 identity endpoints, as this contract changes them
@@ -1199,7 +1287,9 @@ golden vectors in `contracts/canon-v1/vectors.json`:
 - 30 vectors, never regenerated.
 
 `relay/public/_worker.js/canon.js` implements it. No identity operation hashes a canon-v1 document: codes, nonces,
-request fingerprints (§10.1) and tokens are not canon-v1 documents.
+request fingerprints (§10.1) and tokens are not canon-v1 documents. [008E.2] Its one user is the scientific content
+module, `coord-content.js`, which reads a version's content strictly and computes its digest (§4.7); canon test G6 is
+narrowed to that module alone: no other worker module imports canon.js or names it, and neither is on the route graph.
 
 [POLICY] The refinements approved on 2026-12-06 are recorded in that README and tested in
 `relay/test/canon.test.js`:
@@ -1210,13 +1300,19 @@ request fingerprints (§10.1) and tokens are not canon-v1 documents.
   nothing is silently dropped.
 - **A3, depth:** containers nest at most 32 deep; anything deeper is refused with a `CanonError`.
 
+[DECIDED, 008E Phase A, 2026-12-13; local since 008E.2]
+
+- **A4, identifier derivation:** not needed by the kernel: every kernel record id is random and relay-minted, never
+  derived (D-E5). A domain that derives identifiers of its own decides them in its own review.
+- **A5, hash field conventions:** a canonical-content digest is `sha256:` and 64 lowercase hex digits (a version's
+  `digest`); a raw file's digest is bare lowercase hex in a field named `bytes_sha256`; the two are never compared
+  (D-E6).
+
 [OPEN]
 
-- **A4, identifier derivation:** the lineage, version and entity ids and their vectors, needed before the first
-  endpoint that derives an id.
-- **A5, hash field conventions:** which fields carry `sha256:`-prefixed canonical-content hashes and which carry bare
-  hex hashes of raw files.
-- **Python parity for A1–A3:** the Python prototype predates these refinements, so no parity is claimed.
+- **Python parity for A1–A3:** the Python prototype predates these refinements, so no parity is claimed. Until a
+  conforming Python canon-v1 passes the vectors, the A1–A3 cases and a seeded differential fuzz, no client computes an
+  authoritative content digest (D-E7).
 - **Workers runtime:** the only evidence so far is from Node.js 22.
 
 canon-v1 does not replace WIRE v4 or PLSI serialization. `files.canonical_json` and `hash_json`, the Mother's
@@ -1315,6 +1411,20 @@ on workerd either.
   the rollback of a 7-statement redemption aborted by any rule.
 Evidence for 008E.1b is node:sqlite and Node's WebCrypto only, one call at a time.
 
+[008E.2] Migration 0007 and the subject and version operations add these to P1, P2 and P3:
+- a bound value of up to 16,384 bytes in one statement of a batch (P3), and the STRICT column storing it;
+- JSON functions in a CHECK constraint and in triggers (`json_valid`, `json_type`, `json_array_length`), and
+  `json_each` over a bound value in a guard, an effect and a post-condition;
+- the `changes` of a multi-row `INSERT ... SELECT ... UNION ALL ... json_each`, and per-row trigger visibility within it,
+  which the contributor cap relies on;
+- `DROP TRIGGER` and re-creation of the project shape rule in a migration, with the exact version-6 precondition
+  aborting first; the rollback of an 11-statement batch aborted at any statement;
+- each rule refusing on its own whatever the firing order (the suite also passes with every trigger re-created in
+  reverse order: a scratch experiment, not D1 evidence);
+- canon-v1 and the content digest on workerd (the first route that uses canon-v1).
+Evidence for 008E.2 is node:sqlite and Node's WebCrypto only, one call at a time; competing versions are interleaved
+sequentially, never concurrent.
+
 ## 16. Other superseded parts of the Consolidation 06 proposal
 
 | Consolidation 06 | Now |
@@ -1362,9 +1472,9 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3) and for rotation (L8, L9, L13, L16, 2026-12-12; refined 2026-12-13; §9.4).** Both built locally (008C.2, 008D.3), on no route | — | — |
 | O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | **Decided (D2, D5, §9.5)** | — | — |
 | O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | **Event ids decided (D10, §10).** Visibility, export and retention stay OPEN | PA (export and retention); audit reads need the visibility policy | before any audit read; before production |
-| O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements. Failure throttles stay OPEN for the endpoint stage | PA | the endpoint proposal |
-| O15 | the shared version, review, decision and transaction interfaces | — | SK, GZ | a focused review (§1.3) |
-| O16 | canon-v1: A4, A5, Python parity, the Workers runtime | — | SK, GZ, PA | §13 |
+| O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements, with one exemption for a scientific version's validated content (16 KiB, §11; 008E.2). Failure throttles stay OPEN for the endpoint stage, and so do version quotas and storage-abuse prevention for scientific records (008E.2 final review) | PA | the endpoint proposal |
+| O15 | the shared version, review, decision and transaction interfaces | **Version interface decided (008E Phase A, D-E5 to D-E9; 008E.2, §4.7)** and local. Review, decision and the transaction interface for domain guards and effects: 008E.3 and 008E.4 | SK, GZ | 008E.3, 008E.4 |
+| O16 | canon-v1: A4, A5, Python parity, the Workers runtime | **A4 and A5 decided (D-E5, D-E6; §13).** Python parity and the Workers runtime stay OPEN | GZ, PA (and any client-side digest) | §13 |
 | O17 | whether a project can exist in a kind that is not yet initialized | **Decided (008E Phase A, D-E1):** no; local since 008E.1a (`kind_uninitialized`, and `coord_projects.kind` references `coord_kind_init`) | — | — |
 
 **Clarifications decided on 2026-12-06 (formerly C1–C5).**
@@ -1596,3 +1706,27 @@ the record is kept outside this repository (`plsi-investigations/consolidation-0
 | Deferred endpoint-readiness hardening: an expected revision for kind role-code issuance | §10.1 |
 | Platform: deployed D1 trigger behaviour, independent of firing order | §15 |
 | Kept for 008E.2 and 008E.3: leaving a project is not independence; contributor history and conflicts of interest | §4.3 |
+
+**Decisions for 008E.2 (task approval and narrow decisions, 2026-12-15).** The record is kept outside this repository
+(`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`, §9).
+
+| Decision | Recorded in |
+|---|---|
+| D-E5 to D-E9 implemented: random subject and version ids separate from content identity; the relay's `sha256:` digest of the stored canon-v1 content; raw-file digests as bare `bytes_sha256`; 16 KiB inline content through one storage exemption; fixed contributor sets, attribution not consent; external references as declarations only | §4.7, §11, §13 |
+| Authorship: the domain's `author` menu offers the owner and live members only; no entry for every identity of the kind; roles confer no authorship; any allowed participant may create the next version naming the current head | §4.7, §4.1 |
+| At most 20 attributed contributors per version besides its creator (configuration; migration 0007 caps a version at 21 rows) | §4.7 |
+| `no_change` only for an exact no-op (same digest, creator and attributed contributors as the parent); a contributor-only correction is a new version | §4.7, §10.1 |
+| No subject type in 0007; added by a later migration with the first domain that needs one | §4.7 |
+| G6 narrowed to `coord-content.js` alone | §13 |
+| Taken in the task, then approved at the final review: no client digest field; the content's top level an object; the `artifacts` reference shape (exactly five fields, at least one entry, unique names, a printable-ASCII locator of at most 512 bytes, a lowercase media type without parameters); `contributor_limit` before the store; one generic `contributor_ineligible`; the version's recorded artifact count; contributor and content rows naming their creating event; the exemption bound to the exact statement form; `not_permitted` before `subject_not_found` | relay/README.md (008E.2) |
+
+**Decisions on the 008E.2 final review (2026-12-15).** The implementation approved subject to the verification below;
+the record is kept outside this repository (`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`, §10).
+
+| Decision | Recorded in |
+|---|---|
+| Approved: the decisions above; linear history with one derived head; random subject and version ids; at most 20 attributed contributors plus the creator; participant-based authoring; immutable attribution, preserved historically; no implied consent or endorsement; no local version quota | §4.7 |
+| Correction: the stored body must equal the validated text byte for byte before commit (a post-condition over ordinary bound pieces of the text); the relay is the trusted hashing boundary and the database verifies no hash | §4.7, §11 |
+| Verified: the contributor set is exactly the intended one at commit (never a count alone) and sealed after | §4.7 |
+| `no_change` refuses only an immediate successor with the parent's digest and whole contributor set; no global digest uniqueness | §4.7, §10.1 |
+| Endpoint readiness: version quotas and storage-abuse prevention; P3 for the 16 KiB bound value; Python canon-v1 parity before any client computes an authoritative digest | §13, §15, O14 |

@@ -1060,7 +1060,8 @@ test('IR9 the operator runs suspension and reinstatement only, at identity scope
   assert.equal(out.outcome, 'applied', JSON.stringify(out));
   const ev = out.event;
   assert.deepEqual({ ...ev, id: null, suspension_id: null }, { id: null, at: T0, actor: 'operator', subject: C, kind: null, role: null,
-    code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: 1, tv: 1, voided: 0, project_id: null, offer_id: null, membership_id: null });
+    code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: 1, tv: 1, voided: 0, project_id: null, offer_id: null, membership_id: null,
+    subject_id: null, version_id: null, digest: null });
   assert.equal(get(d1, 'SELECT fingerprint FROM coord_events WHERE id = ?1', ev.id).fingerprint,
     await requestFingerprint({ action: 'suspend', principal: 'operator', scope: 'identity', params: { rid: C, reason: 'test_reason',
       gen: 0 } }));

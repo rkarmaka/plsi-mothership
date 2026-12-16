@@ -222,7 +222,8 @@ test('RO1 rotate: one event moves the version on by one, keeps the generation an
     fingerprint: await requestFingerprint({ action: 'rotate', principal: C, scope: 'identity', params: { tv: 1, gen: 0,
       commitment: req.input.commitment } }),
     at: T0, actor: C, action: 'rotate', subject: C, kind: null, role: null, code_id: null, grant_id: null,
-    commitment: req.input.commitment, restriction_id: null, suspension_id: null, gen: 0, tv: 2, voided: null, project_id: null, offer_id: null, membership_id: null });
+    commitment: req.input.commitment, restriction_id: null, suspension_id: null, gen: 0, tv: 2, voided: null, project_id: null, offer_id: null, membership_id: null,
+    subject_id: null, version_id: null, digest: null });
   // The new credential authenticates; the internal answer never holds it.
   const fresh = await credential(bearerOf(out.external.credential), ENV);
   assert.deepEqual({ ...fresh }, { rid: C, tv: 2 });
@@ -569,9 +570,9 @@ test('RO11 recovery: only the superseded credential and its own proof, giving th
     const out = await withFailing(name, () => recoverRotation(d1, ENV, dc, { recovery: d.recovery }));
     assert.deepEqual([out.internal.outcome, out.external], ['unavailable', refused('coord_unavailable')], name);
   }
-  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (7)');
+  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (8)');
   await unchanged(d1, () => recover(d1, D, 1, d.recovery), refused('coord_schema_mismatch'));
-  d1.raw.exec('DELETE FROM coord_schema WHERE version = 7');
+  d1.raw.exec('DELETE FROM coord_schema WHERE version = 8');
   assert.deepEqual((await recover(d1, D, 1, d.recovery)).external, { ok: true, tv: 2, credential: d.credential });
 });
 

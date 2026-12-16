@@ -43,6 +43,13 @@ const refused = () => new StoreError('bad_statement');
 const MAX_NAMES = 100; // D1: bound parameters per statement
 const MAX_SQL_BYTES = 100_000; // D1: statement length
 const MAX_VALUE_BYTES = 1024; // COORD policy (D11): a bound string, measured in UTF-8 bytes
+// The one exemption from MAX_VALUE_BYTES (008E Phase A D-E6, approved 2026-12-13; 008E.2): a scientific version's
+// validated content document, at most 16 KiB of UTF-8, stored with its version. Only a value from contentValue() may
+// be longer than 1,024 bytes, and stmt() binds one only as @content of an INSERT into coord_version_content. A plain
+// string stays at 1,024 bytes under every name, @content included, so no other field carries a long value by accident.
+export const MAX_CONTENT_BYTES = 16 * 1024;
+const CONTENT_TARGET = /^\s*INSERT\s+INTO\s+coord_version_content\s*\(/;
+const CONTENT = new WeakMap(); // value -> its text; only contentValue() adds to it
 const MAX_STATEMENTS = 16; // COORD policy (D11): statements in one batch
 const KINDS = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH']);
 const NAME = /[A-Za-z_][A-Za-z0-9_]*/y;
@@ -87,10 +94,24 @@ const bindable = (v) => v === null
   || (typeof v === 'number' && Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v)));
 const plain = (o) => o !== null && typeof o === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(o));
 
+// A scientific version's content document as a value stmt() binds under the exemption above: a frozen, opaque value
+// holding text of 1 to MAX_CONTENT_BYTES UTF-8 bytes, well formed. A TypeError for anything else. It checks the size
+// alone: coord-content.js, its one caller, validates the document first (contracts/COORD.md §13, 008E.2), and a test
+// pins that no other module calls it.
+export function contentValue(text) {
+  if (typeof text !== 'string' || !text.isWellFormed()) throw new TypeError('content is well-formed text');
+  const bytes = enc.encode(text).length;
+  if (bytes < 1 || bytes > MAX_CONTENT_BYTES) throw new TypeError('content of 1 to 16 KiB');
+  const value = Object.freeze(Object.create(null));
+  CONTENT.set(value, text);
+  return value;
+}
+
 // A frozen {sql, params}: '@name' placeholders become '?N'. One statement of kind SELECT, INSERT, UPDATE, DELETE or
 // WITH; no ';' or '?' anywhere. Values are null, well-formed strings of at most 1,024 UTF-8 bytes or finite numbers
-// (whole numbers only when safe); every name needs a value and every value a name. At most 100 names and 100,000
-// bytes of SQL (D1's limits).
+// (whole numbers only when safe); every name needs a value and every value a name. The one exception: a value from
+// contentValue(), bound as @content of an INSERT INTO coord_version_content (...), which binds its text. At most 100
+// names and 100,000 bytes of SQL (D1's limits).
 export function stmt(sql, values = {}) {
   if (typeof sql !== 'string' || !sql.isWellFormed() || /[;?]/.test(sql) || !plain(values)) throw refused();
   const kind = /^\s*([A-Za-z]+)/.exec(sql)?.[1].toUpperCase();
@@ -99,8 +120,10 @@ export function stmt(sql, values = {}) {
   const keys = Object.keys(values);
   if (names.length > MAX_NAMES || enc.encode(text).length > MAX_SQL_BYTES) throw refused();
   if (keys.length !== names.length || !names.every((n) => Object.hasOwn(values, n))) throw refused();
-  const params = names.map((n) => values[n]);
-  if (!params.every(bindable)) throw refused();
+  const given = names.map((n) => values[n]);
+  const content = (n, v) => n === 'content' && CONTENT.has(v) && kind === 'INSERT' && CONTENT_TARGET.test(sql);
+  if (!names.every((n, i) => bindable(given[i]) || content(n, given[i]))) throw refused();
+  const params = given.map((v) => (CONTENT.has(v) ? CONTENT.get(v) : v));
   const statement = Object.freeze({ sql: text, params: Object.freeze(params) });
   BUILT.set(statement, { kind, named: new Map(names.map((n, i) => [n, params[i]])) });
   return statement;

@@ -22,12 +22,12 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `limits.js` | fixed-window rate limits and the shared form-route preamble |
 | `http.js` | JSON and HTML responses, security headers, bounded body reads |
 | `sign.js` | encoding, HMAC, hashing, constant-time comparison |
-| `canon.js` | canon-v1 canonical JSON and `sha256:` hashes of COORD documents (`contracts/canon-v1/`); no route uses it yet |
+| `canon.js` | canon-v1 canonical JSON and `sha256:` hashes of COORD documents (`contracts/canon-v1/`); imported only by `coord-content.js`; no route uses it yet |
 | `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
-| `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11) |
+| `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11); the one bound-value exemption, `contentValue()`, for a version's content (008E.2) |
 | `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard, the minter for enrollment, `successorMinter()` for rotation and its recovery (it mints only under the key that authenticated the credential), and `credentialOf()` for rotation recovery alone; no route uses it yet |
 | `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET`, their format and that they share no key material; the one constant-time check of a presented secret |
-| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_` and `m_` ids |
+| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_`, `m_`, `o_` and `v_` ids |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
 | `coord-authority.js` | SQL conditions for guards and post-conditions: role held, grant effective, last steward over `coord_effective_roles` (COORD §4.4, §5); a live restriction; the expected prior state of a lifecycle change (008D.1) |
 | `coord-voids.js` | the codes a restriction, suspension or permanent revocation voids, read from migration 0004's one definition: the guard's count, the effect, the post-condition and the redemption check (008D.1); no route uses it yet |
@@ -41,10 +41,12 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-revoke.js` | an identity's permanent revocation of itself (COORD §9.1); no route uses it yet |
 | `coord-rotate.js` | an identity's rotation of its own credential and the commit-reveal recovery of a lost rotation answer (COORD §9.1, §9.4); no route uses it yet |
 | `coord-fields.js` | the strict request-field check every operation since 008D.2 makes first (COORD §10.1); no route uses it yet |
-| `coord-domains.js` | the static domain registration skeleton (008E.1a): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
+| `coord-domains.js` | the static domain registration (008E.1a skeleton; 008E.2 author, attribution and artifacts choices): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
 | `coord-projects.js` | project creation in an initialized kind, owner-led or communal as the kind's domain chooses, within a per-creator quota (008E.1a); no route uses it yet |
 | `coord-membership.js` | membership offers bound to one identity, their cancellation and acceptance, leaving and removal (008E.1a); no route uses it yet |
 | `coord-project-roles.js` | project-scoped steward and reviewer roles (008E.1b): project role-code issuance, cancellation and redemption by a kind steward and the bound identity, revocation and renunciation of an exact project grant; no route uses it yet |
+| `coord-content.js` | a scientific version's content (008E.2): the strict canon-v1 read, the 16 KiB UTF-8 limit, the declared artifact references and the relay's `sha256:` digest; the only module that imports `canon.js`; no route uses it yet |
+| `coord-subjects.js` | scientific subjects and immutable versions with their content and contributors (008E.2): `createSubject`, `createVersion`; no route uses it yet |
 
 ## Parking and forwarding
 
@@ -99,7 +101,8 @@ fails. An operator applies migrations; no request does.
 All SQL is written in the code. `stmt(sql, values)` turns `@name` into `?N` and refuses, before anything is sent: a
 statement other than SELECT, INSERT, UPDATE, DELETE or WITH; `;` or `?` anywhere; `:name`, `$name`, comments, `` ` ``
 or `[` outside quotes; a missing or unused value; a value other than null, a well-formed string of at most 1,024 UTF-8
-bytes or a finite number (whole numbers only when safe); more than 100 names or 100,000 bytes. A batch holds at most
+bytes or a finite number (whole numbers only when safe), with one exception (a version's content value, below, 008E.2);
+more than 100 names or 100,000 bytes. A batch holds at most
 16 statements. These checks are textual, not a SQL parser, an authorization check or a sandbox, and they cannot tell
 whether a statement is right. The 1,024-byte and 16-statement limits are COORD policy (D11), not D1's.
 
@@ -1515,6 +1518,294 @@ Required before any project-role endpoint (the earlier lists still apply):
 Kept for 008E.2 and 008E.3: a project role is authority, not independence. Review eligibility, the exclusion of owners,
 contributors and (by domain) members, historical contributions, conflicts of interest and the re-check at the decision
 (D-E10) are decided there; nothing here treats leaving a project, or not being a member, as independence.
+
+## Scientific subjects and versions (008E.2)
+
+The subject-independent scientific record: subjects, immutable versions, their canonical content and digest, contributor
+attribution and declared external artifacts. Migration 0007 (schema version 7), two modules, `coord-content.js` and
+`coord-subjects.js`, and narrow changes to `coord-store.js` (one exemption), `coord-domains.js` (three scientific choices),
+`coord-op.js` (event fields), `coord-ids.js` (`o_`, `v_`) and `config.js` (the contributor limit). No route, endpoint,
+binding, secret value or production domain; no review, consent, decision, publication, outbox, artifact fetch or Drive
+access. Each input is exactly the fields shown (`coord-fields.js`).
+
+**Policies.** Approved in 008E Phase A (D-E5 to D-E9, 2026-12-13); the narrow decisions of 2026-12-15 are marked, and
+the whole stage was approved at its final review the same day.
+- A subject is a permanent record in one project, of that project's kind for ever. It is never a task, ticket or claim,
+  and the kernel gives it no domain meaning. It has no type (decided 2026-12-15; a later migration adds one with the
+  first domain that needs it).
+- A version is immutable. A correction is a new version; nothing is updated, deleted, branched or merged. History is
+  linear, and the head is the highest number, derived and never stored.
+- Record identity is random and relay-minted; content identity is the relay's digest. Equal content never makes two
+  records one.
+- The relay computes the digest from the text it stores. No request carries a digest, and no client computes an
+  authoritative one before Python canon-v1 parity (D-E7).
+- Content is stored inline, at most 16 KiB of UTF-8, through one narrow storage exemption.
+- Authorship comes from participation, never from a role. The kind's domain chooses the project's owner, its live
+  members, or both (decided 2026-12-15). There is no entry for every identity of the kind; that waits for a domain review.
+- Contributors are fixed per version: the creator, and up to 20 attributed current participants (decided 2026-12-15).
+  Attribution is not consent, approval, authentication or endorsement.
+- External artifact references are declarations. A version that declares any cannot be accepted before 008F's
+  verification exists.
+- A successor identical to its parent is `no_change`; a contributor-only correction is allowed (decided 2026-12-15).
+- No per-project or per-identity version quota in this local milestone (approved at the final review). Version quotas
+  and storage-abuse prevention are endpoint-readiness requirements (below).
+
+**Operations** (`coord-subjects.js`). Each is one protected change in the kind's scope, so the runner checks the exact
+schema, the registered kind, and the caller's current credential, active and unrestricted there.
+
+| Operation | Input (exactly) | Refusals, in order | Answer | Statements |
+|---|---|---|---|---|
+| `createSubject(binding, domains, cred, input)` | `{kind, project_id, content, contributors, nonce}` | before the store: `bad_request`, `kind_unsupported`, `contributor_limit`, `content_too_large`, `content_invalid`, `artifact_invalid`, `artifacts_unsupported`, `contributor_ineligible` (a domain that attributes nobody); then the runner's; then `project_not_found`, `not_permitted` (also on a replay), `contributor_ineligible`, `id_collision` | `{ok, replay, kind, project_id, subject_id, version_id, digest}` | 11: guard, diagnosis, subject, version, content, contributors (each with its count assertion), post-conditions |
+| `createVersion(binding, domains, cred, input)` | `{kind, project_id, subject_id, parent, content, contributors, nonce}` | as above before the store; then the runner's; then `project_not_found`, `not_permitted` (also on a replay), `subject_not_found`, `version_not_found`, `state_changed`, `contributor_ineligible`, `no_change`, `id_collision` | as above | 9: guard, diagnosis, version, content, contributors, post-conditions |
+
+- `content` is the document's canonical canon-v1 text, a string.
+- `contributors` is the list of identities the version attributes besides its creator: distinct research ids, ascending,
+  in a plain array. That is the one spelling accepted; anything else is `bad_request`.
+- `parent` is the exact version the new one follows.
+- `not_permitted` comes before `subject_not_found`, so a caller who may not author learns nothing about subjects.
+- A refusal changes nothing and writes no event. Store failure, a lost response or an aborted batch is `outcome_unknown`:
+  send the identical request again, never with a new nonce.
+
+**Migration 0007.** It asserts the store is exactly at version 6 and registers `subject_create` and `version_create`. It
+adds the event columns `subject_id` (`o_`), `version_id` (`v_`) and `digest` (`sha256:` and 64 hex digits). Each subject
+and each version has exactly one creating event, protected by unique indexes and a rule that refuses a taken key before
+conflict resolution (otherwise a REPLACE would delete the earlier event). A shape rule ties the three columns to the two
+actions, a research-id actor and a kind, with no identity subject, role, code, grant or commitment.
+
+One earlier rule is replaced: 0006's `coord_events_project_shape`, keeping every condition and adding the two actions to
+those that name a project. SX1 shows the text differs by exactly that; SX3 shows a version-6 and a version-7 store agree
+on every earlier project action.
+
+| Table (STRICT) | Content | Rules |
+|---|---|---|
+| `coord_subjects` | `id` (`o_`), `project_id`, `created_by`, `created_at`, `create_event` | from its own `subject_create`, which names it, its project and that project's kind, its creator and time; a taken id or event refused before conflict resolution; never updated or deleted |
+| `coord_versions` | `id` (`v_`), `subject_id`, `n`, `parent`, `digest`, `contributors` (1–21), `artifacts` (≥ 0), `created_by`, `created_at`, `create_event`; UNIQUE (subject, n), UNIQUE parent; parent NULL exactly for n = 1 | from its creating event, which names it, its subject, the subject's project and kind, its digest, creator and time: version 1 from the subject's own `subject_create`, a later one from `version_create`; lineage: version n > 1 names the exact version n − 1 of the same subject; the creator is the project's owner or a live member; a taken id, event, number or parent refused before conflict resolution; never updated or deleted |
+| `coord_version_content` | `version_id` (key), `body`, `create_event` | written once by its version's own creating event; a JSON object of 2 to 16,384 UTF-8 bytes (CHECK); the version's `artifacts` equals the number of references its body declares; never updated or deleted |
+| `coord_version_contributors` | (`version_id`, `rid`) key, `source` (`creator` or `attributed`), `create_event` | written by its version's own creating event; `creator` exactly for the version's creator; never more rows than the version declares (so the complete set never grows); an attributed identity is the project's owner or a live member, active and unrestricted in the kind; a duplicate refused before conflict resolution; never updated or deleted |
+
+No review, consent, decision, outbox, task or type table. 0001 to 0006 are byte-identical (SX1 pins their hashes).
+
+**Content and its digest** (`coord-content.js`, the one module besides `canon.js` that names canon-v1).
+- The content is read strictly with canon.js `strictLoads`: A1 (well-formed, no BOM, byte for byte the canonical form),
+  A2 (JSON values only, safe numbers, no lone surrogate, no duplicate key) and A3 (depth 32). It is never repaired, and
+  there is no second normalization.
+- The top level is an object, and the document is at most 16,384 UTF-8 bytes, counted before it is parsed.
+- The digest is canon.js `sha256` of the parsed document, whose canonical text is exactly the stored text: `sha256:`
+  and the lowercase hex SHA-256 of the stored UTF-8 bytes. The historical vectors are unchanged (G1, CT1), and each
+  accepting object vector's recorded digest is the version digest of its text.
+- The fingerprint carries the digest, never the content.
+
+**Content and digest integrity (final review, 2026-12-15).** One validated text, a JavaScript string that cannot change,
+is the source of everything the operation writes about the content:
+- the strict canon-v1 read;
+- the UTF-8 size;
+- the digest;
+- the store's content value;
+- the text cut into ordinary bound pieces of at most 1,024 bytes, split between code points.
+
+Before commit, the post-condition requires the stored body to equal the pieces joined, byte for byte. A defective or
+substituted content effect therefore aborts the batch:
+- another valid body, even of the same length and artifact count;
+- the parent's body;
+- content written twice, for another version, or with another event;
+- no content at all.
+
+Every table is left as it was (SV16). This needs no second large value, no change to the exemption and no SQL hash
+function, and statement counts are unchanged (11 and 9).
+
+Trusted boundary: the relay alone computes the SHA-256, from that text (canon.js), and the database verifies no
+cryptographic hash. What the database guarantees is structural: the content row exists once, belongs to its version and
+that version's creating event, is a JSON object within 16,384 bytes, and declares the artifact count the version records.
+SV16 recomputes canon-v1's SHA-256 and Node's own SHA-256 from the stored body; both equal the version's and its event's
+digest, including for a 16,384-byte multibyte document with an artifact reference.
+
+**The storage exemption** (`coord-store.js`). Every plain bound string keeps the 1,024-byte limit, under any name.
+`contentValue(text)` makes an opaque, frozen value of 1 to 16,384 UTF-8 bytes of well-formed text, and `stmt()` binds
+such a value only:
+- as `@content`;
+- in a statement of exactly the form `INSERT INTO coord_version_content (`;
+- binding the value's text.
+
+Any other name, statement, table, copy or look-alike is `bad_statement`. `coord-content.js` is the only caller, after
+validating the document (CT7 pins it). The 100-name, 100,000-byte SQL and 16-statement limits are unchanged, and the
+content travels as a bound value, never in SQL text. The contributor list is one bound value within the 1 KiB limit
+(20 ids are 741 bytes).
+
+**canon-v1 isolation (G6, narrowed).** Only `canon.js` and `coord-content.js` contain the text "canon". Only
+`coord-content.js` imports `canon.js`, and only `coord-subjects.js` imports `coord-content.js`. None of the three is on
+the route graph, and no worker module uses a dynamic import. WIRE, credentials, request fingerprints, codes, the store,
+the runner and every other operation keep their original isolation, and the WIRE-distinction assertions are unchanged.
+
+**Contributors and provenance.**
+
+| Fact | Where | Meaning |
+|---|---|---|
+| authenticated creation | `coord_versions.created_by` = the event's actor; a `creator` contributor row | the identity whose current credential created the version |
+| claimed attribution | `attributed` contributor rows | the creator's claim, fixed with the version: no event, record or status of the named identity changes, and it says nothing of its approval or consent |
+| independently verified contribution | none | not provided; a later stage would add it as its own record |
+| exact-version consent | none | 008E.3 |
+| provenance of the content (sources, tools, derivations) | inside the content document | domain schema, covered by the digest; the kernel does not interpret it |
+
+- An attributed identity must be, when the version is created, the project's owner or a live member, active and
+  unrestricted in the kind, and not the creator. A domain choosing `attribution: 'none'` attributes nobody.
+- A creator therefore cannot attach arbitrary identities, reviewers included, to make them ineligible as reviewers.
+- People without a research identity are credited inside the content, never as stand-in identities.
+- The set is complete at creation and never changes: departure, removal, suspension, restriction and revocation leave
+  every earlier attribution as recorded (SV13).
+
+**Contributor-set integrity and sealing (final review, 2026-12-15).** Before commit, the post-conditions require exactly
+the intended set:
+- the version's declared count equals the list plus the creator, and so does the number of rows;
+- the creator's row is present, as `creator`;
+- every listed identity is present, as `attributed`.
+
+With rows unique per identity, that is the whole set and nobody else. 0007's rules add that the `creator` source belongs
+to the version's creator alone and that every row names the version's own creating event. A count alone is not
+accepted: a defective effect that replaces an intended identity with another eligible participant, keeping the count,
+aborts (SV17).
+
+After commit the set is sealed by 0007's declared-count rule: even the version's own historical event adds nobody, in any
+insertion form, and nothing is replaced, updated or deleted. SV17 also shows, in a labelled, rolled-back step, that
+without that one rule the historical event would admit another participant: the rule is the seal, and no other stands
+in for it.
+
+**Historical scientific participation** (for 008E.3; nothing here decides eligibility).
+
+| Standing | Read from |
+|---|---|
+| project owner | `coord_projects.owner` |
+| current member, former member | `coord_memberships` (`ended_at`) |
+| creator of the version | `coord_versions.created_by` |
+| attributed contributor | `coord_version_contributors`, source `attributed` |
+| contributor to an earlier version | contributor rows of the same subject's versions with a lower number |
+| kind-wide review authority, project-scoped review authority | `coord_project_authority`, by `source` |
+
+Every standing is told apart, and one identity may hold several (SV14). Independence and quorum count distinct research
+identities, never rows or grants.
+
+**External artifact references.** A domain choosing `artifacts: 'referenced'` lets a version's content carry, at its top
+level, `artifacts`: a non-empty list of references, each exactly `{name, locator, bytes_sha256, bytes, media_type}`.
+- `name`: 1 to 64 of `[a-z0-9._-]`, unique in the list.
+- `locator`: printable ASCII, no space, at most 512 bytes; opaque. A locator is an unverified reference, never an
+  instruction to fetch, open or trust a resource. Trusted locator handling, access control and snapshot verification
+  are 008F.
+- `bytes_sha256`: bare lowercase hex, never `sha256:`-prefixed.
+- `bytes`: a safe non-negative integer.
+- `media_type`: lowercase type/subtype without parameters.
+
+A malformed list is `artifact_invalid`; references where the domain allows none are `artifacts_unsupported`.
+
+| Concept | Here |
+|---|---|
+| the reference (locator) and its declared expected raw digest | in the content, covered by the version's digest |
+| the version referencing it | the version, which records how many references it declares |
+| an independently verified digest, an immutable snapshot, verified availability | none: no field can say so, and the relay fetches, freezes and verifies nothing (CT5) |
+
+008E.3 must refuse acceptance of any version with `artifacts > 0` until 008F's verification records exist (D-E9).
+
+**Lineage and expected state.**
+- A version names its exact `parent`, compared with the subject's head inside the transaction. Of two competing
+  successors, one applies and the other is `state_changed`; so is a stale one, and so is one whose competitor commits
+  between its checks and its batch (SV7).
+- With the guard's head check removed, the uniqueness of (subject, number) and of parent aborts the second successor on
+  its own.
+- Numbers, not times, order versions: same-second versions are ordered by `n`.
+- `no_change` (approved at the final review): an immediate successor with its parent's digest and the parent's whole
+  contributor set, the same creator and the same attributed identities, is refused. Each of these applies:
+  - the same content with another valid contributor set, including the same identities with creator and attributed
+    exchanged, or another identity at the same count;
+  - changed content;
+  - a return to an older version's content.
+  The comparison uses the parent's recorded rows, which are its exact set (above), never a count alone (SV8).
+- Content digests are not record identifiers: other subjects may hold identical content, and there is no global digest
+  uniqueness.
+- Equal content in another version or subject keeps its own ids.
+
+**Replays.**
+- The identical request after a commit is answered from its event, naming its own subject and version. Even after later
+  versions moved the head, it creates nothing and moves nothing.
+- A replay needs the runner's checks and the author menu now: a member who left, or a restricted owner, is refused, and
+  that refusal says nothing about whether the original committed.
+- The same nonce with other content, contributors, parent or project is `request_reused`.
+
+**Static domain registry** (`coord-domains.js`). `defineDomain` now requires three more fixed choices, with no callback,
+SQL or other field:
+- `author`: a non-empty menu of `owner` and `member`;
+- `attribution`: `participants` or `none`;
+- `artifacts`: `referenced` or `none`.
+
+A communal domain cannot name `owner`. Synthetic domains only; nothing registers a production kind.
+
+**Decisions taken in this task, approved at the final review (2026-12-15)** (beyond the four decided before
+implementation).
+- No client digest field. A request with one is `bad_request`.
+- The content's top level is an object, so `artifacts` can be a reserved top-level key.
+- The reference shape and its field formats above. A list is never empty, so "no references" has one spelling: no key.
+- `contributor_limit` is its own refusal, before the store.
+- The version records the number of references, checked by the database against the body.
+- Content and contributor rows name their creating event.
+- The exemption is bound to the exact statement form.
+- `not_permitted` precedes `subject_not_found`.
+- `contributor_ineligible` is one code for every reason (unknown, inactive, restricted, not a participant, the creator
+  itself).
+
+**Evidence.** node:sqlite and Node's WebCrypto, one call at a time: `test/coord-content.test.js` CT1–CT8,
+`test/coord-subjects.test.js` SV1–SV17 and `test/coord-subject-rules.test.js` SX1–SX8, with helpers in
+`test/coord-synthetic.js`. Competing requests are interleaved sequentially; nothing ran on workerd or deployed D1.
+
+States written outside the operations are labelled:
+- raw SQL standing in for a defective statement or a bypassed guard (SV7, SV12, SX3–SX8);
+- an operation's SQL rewritten to drop a guard check or mis-write an effect (SV7, SV12);
+- the event uniqueness rule and its index dropped in a savepoint, to show the version rule refuses alone (SX6);
+- the declared-count rule dropped in a rolled-back savepoint, to show it is what seals the contributor set (SV17).
+
+Each raw refusal breaks one rule and names it, beside a positive control. Where two independent checks necessarily refuse
+the same row, the test accepts either.
+
+The existing suites changed only where they pin the schema, the migration list, the action count, an event's fields or a
+domain's fields:
+- event fixtures gained `subject_id`, `version_id` and `digest`, all null;
+- "a newer schema" fixtures moved from 7 to 8 (C4, C5, C12, I2 and the coord-schema inserts);
+- the exact latest-migration pin moved from PX1 to SX1;
+- K1 and R13 count the two new actions;
+- C10 lists the four new tables, and C11 the new modules;
+- G6 is narrowed;
+- the DM tests and the synthetic domains declare the three new choices.
+
+**Trigger order.** The suite also passes with every trigger re-created in reverse order (a scratch experiment). It found
+four SX assertions (one in SX4, three in SX6) on rows that a second rule also refused, and each now uses a row that
+breaks only the rule it names. SX3 compares acceptance, not messages, between versions 6 and 7.
+
+Required before any subject or version endpoint (the earlier lists still apply):
+- authorized reads of subjects, version heads, versions, their content and contributors, each with its own policy; a
+  client needs the head's exact id to build a successor;
+- version quotas and storage-abuse prevention: endpoint throttling of subject and version creation, a per-project or
+  per-identity version quota if review requires one, and request body caps sized for 16 KiB of content (O14); the
+  operations have none locally (approved at the final review);
+- platform verification P1, P2 and P3 (COORD §15), including:
+  - a 16 KiB bound value;
+  - JSON functions in CHECK constraints and triggers;
+  - `json_each` in guards, effects and post-conditions;
+  - the `changes` of the multi-row contributor insert;
+  - `DROP TRIGGER` and re-creation in a migration;
+  - order-independent rules;
+- P5; canon-v1 on workerd; Python canon-v1 parity before any client computes a digest (D-E7);
+- the retention and deletion policy for stored scientific content (O13), and the restore review extended to subjects,
+  versions, content and contributors;
+- the operator runbook (O10).
+
+Kept for 008E.3 (none implemented here):
+- exact-version independent reviews, exact-version consent and exact-version scientific decisions;
+- the version's creator and every attributed contributor excluded from its independent review and decision, and the
+  owner under the approved policy;
+- the domain's current- and former-member conflict rules, and historical contributor conflict checks (contributors to
+  earlier versions; leaving a project is not independence);
+- distinct research identities counted, never rows or grants;
+- reviewer eligibility re-checked at the decision (D-E10); reviewer and decider separate;
+- one final scientific adjudication per version (D-E12);
+- consent withdrawal distinct from the historical consent (D-E11), and historical approval distinct from current
+  publication eligibility;
+- acceptance of any version that declares external artifacts refused until 008F's verification exists (D-E9).
 
 ## Limits
 

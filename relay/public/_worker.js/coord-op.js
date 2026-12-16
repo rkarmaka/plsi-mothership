@@ -39,9 +39,10 @@ const MAX_STATEMENTS = 16; // coord-store.js
 const RESERVED = /^(key|attempt|event_id|fingerprint|action|scope_kind|actor_\w*)$/;
 const ERROR = /^[a-z][a-z0-9_]{0,63}$/;
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
-// The event's columns an operation fills (migrations 0003 to 0005). The runner fills the others.
+// The event's columns an operation fills (migrations 0003 to 0007). The runner fills the others.
 const EVENT_FIELDS = Object.freeze(['subject', 'kind', 'role', 'code_id', 'grant_id', 'commitment', 'restriction_id',
-  'suspension_id', 'gen', 'tv', 'voided', 'project_id', 'offer_id', 'membership_id']);
+  'suspension_id', 'gen', 'tv', 'voided', 'project_id', 'offer_id', 'membership_id', 'subject_id', 'version_id',
+  'digest']);
 // Those the runner reports back on the event, as stored: every field but the commitment, which no answer needs.
 const REPORTED = Object.freeze(EVENT_FIELDS.filter((f) => f !== 'commitment'));
 // The target of an effect's INSERT, UPDATE or DELETE: never the events or the assertion view.
@@ -218,7 +219,8 @@ function statementsOf(s, who, checks) {
 //            including the prior state a lifecycle change expects (coord-authority.js)
 //   values   the change's own bound values; from: LEFT JOINs, each matching at most one row
 //   event    SQL for the event's subject, role, code_id, grant_id, commitment, restriction_id, suspension_id, gen, tv,
-//            voided, project_id, offer_id and membership_id, and its kind when identity-scoped
+//            voided, project_id, offer_id, membership_id, subject_id, version_id and digest, and its kind when
+//            identity-scoped
 //   checks   [{error, sql, replay?}] in precedence order; replay: also required to answer a replay
 //   effects  [{sql, rows}]: sql reads FROM ${CURRENT}; rows: the exact count when applied (a number or SQL)
 //   post     SQL conditions that must hold after the effects when the change applied

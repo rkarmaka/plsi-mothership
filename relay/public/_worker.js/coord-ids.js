@@ -1,10 +1,11 @@
 // COORD identifiers (contracts/COORD.md §3.1, §10): a one-letter prefix, '_' and 16 bytes from the platform CSPRNG
 // as 32 lowercase hex digits. r_ research id, e_ audit event, g_ role grant, c_ code, x_ kind restriction, s_
-// suspension, p_ project, i_ membership offer, m_ membership. An id carries no meaning and is never derived from
-// anything. migrations/0002 to 0005 check the same format.
+// suspension, p_ project, i_ membership offer, m_ membership, o_ scientific subject, v_ scientific version. An id
+// carries no meaning and is never derived from anything, content included: a version's content identity is its
+// separate digest (008E Phase A, D-E5). migrations/0002 to 0007 check the same format.
 
 export const ID_BYTES = 16;
-const PREFIXES = new Set(['r', 'e', 'g', 'c', 'x', 's', 'p', 'i', 'm']);
+const PREFIXES = new Set(['r', 'e', 'g', 'c', 'x', 's', 'p', 'i', 'm', 'o', 'v']);
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
 export function newId(prefix) {
