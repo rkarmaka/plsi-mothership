@@ -4,14 +4,14 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-15, 008E.2).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-16, 008E.3).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0007 (schema version 7): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration (§4.1, §4.7; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7) |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0008 (schema version 8): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration (§4.1, §4.7; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8) |
 | Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
-| Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision; subjects, version heads, versions with their content and contributors), and audit reads (O13) |
-| Not implemented: kernel and services | the rest of the shared scientific kernel (reviews, consent and decisions, domain guards and transactional effects: 008E.3 and 008E.4; §1.3, O15), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
+| Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision; subjects, version heads, versions with their content and contributors; reviews, consents and whether each still counts, the moderation and consent revisions, the qualifying evidence and decisions), and audit reads (O13) |
+| Not implemented: kernel and services | the rest of the shared scientific kernel (domain guards and transactional effects: 008E.4; §1.3, O15), artifact verification, current publication eligibility, publication, retraction and external withdrawal effects (008F), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
 | Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item and gates P1, P2 and P5 (§15) are open; concurrency is shown only by sequential interleaving on node:sqlite |
 | Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
@@ -233,7 +233,11 @@ The rules:
   identity, scope, authorization or transaction protections, and clients supply no SQL, guard or code. Creation is
   bounded by a per-creator quota counted inside the transaction (§17). [008E.2] For scientific records it also chooses,
   from fixed menus, who may author subjects and versions (the owner, live members, or both), whom a version may
-  attribute (current participants, or nobody) and whether a version may reference external artifacts (§4.7).
+  attribute (current participants, or nobody) and whether a version may reference external artifacts (§4.7). [008E.3]
+  For adjudication it chooses how many distinct independent reviewers an acceptance needs (1 to 5), which members also
+  conflict (live members, former members, both or neither), whose consent an acceptance needs (the owner, the version's
+  contributors, both or nobody) and the agreement texts it accepts; the kernel's exclusions and minimum hold whatever it
+  chooses (§4.8).
 
 ### 4.2 Roles [POLICY]
 
@@ -534,10 +538,89 @@ The subject-independent scientific record (migration 0007, `relay/public/_worker
   uniqueness. A committed request is acknowledged from its event, naming its own subject
   and version, while the caller is authenticated, active and unrestricted, and may still author; it creates nothing and
   moves no head, and a refused acknowledgement does not tell whether the original committed.
-- **Not here.** Reviews, consent, decisions, withdrawal, publication, external effects, the outbox, tasks, claims,
+- **Not here.** Reviews, consent, decisions and withdrawal (local since 008E.3, §4.8), publication, external effects, the outbox, tasks, claims,
   leases, leaderboards and every Gazette and Geroprotectors capability. No operator, bootstrap or enrollment principal
   creates a scientific record. No per-project or per-identity version quota locally: version quotas and storage-abuse
   prevention are endpoint-readiness requirements (O14).
+
+### 4.8 Independent reviews, exact-version consent and scientific decisions [POLICY, 008E Phase A D-E9 to D-E12 (2026-12-13) and the 008E.3 decisions (2026-12-16); local since 008E.3]
+
+The subject-independent scientific adjudication (migration 0008, `relay/public/_worker.js/coord-reviews.js`,
+`coord-consent.js`, `coord-decisions.js` and `coord-eligibility.js`; details in relay/README.md, 008E.3). No
+publication, retraction, external withdrawal effect, artifact verification or outbox.
+
+- **Exact version.** Every review, consent and decision names one immutable version by its id. Reviews and consents
+  echo its relay digest. A consent never applies to another version, equal content included. Only the undecided head of
+  a subject takes a review record, a consent or a decision; a consent is withdrawn at any later time.
+- **Nothing implies approval.** Not membership, ownership, contributor attribution, the submission of a version, an
+  automated critique, an artifact's availability or a role alone. Scientific authority and independence are separate
+  requirements, and several grants of one identity make one reviewer or decider.
+- **Authority.** A reviewer acts under the exact effective reviewer or steward grant it names, of the project's kind or
+  of the project (§4.4); a decider under an exact effective steward grant. Each is recorded. The authority check
+  precedes the project lookup, so a caller without it learns nothing about projects.
+- **Independence (kernel, every kind).** Neither the project's owner nor any contributor, creator or attributed, of any
+  version of the subject reviews or decides it. Decided 2026-12-16: earlier-version contributors are not independent of
+  later versions; at the final review this was recorded as a conservative initial policy for the shared kernel, which
+  the Geroprotectors domain design may review for long-lived communal records. A domain may also exclude live members
+  and/or former members (§4.1); leaving a project is not
+  independence where the domain excludes former members, and the Gazette-shaped synthetic domain excludes both. A
+  decider's own review never counts for its decision.
+- **Reviews.** Recommendations `ok`, `revise`, `reject`; only `ok` qualifies, and a negative review vetoes nothing (the
+  decider adjudicates; decided 2026-12-16). Each reviewer has one chain per version: a first review, supersessions each
+  naming the exact current record, and possibly a withdrawal, which is final for that version (decided 2026-12-16).
+  Records are never changed or deleted; a stale request naming a replaced record is refused.
+- **Review capacity (decided at the final review, 2026-12-16).** A version has at most 25 current reviews, of any
+  recommendation (configuration, capped by migration 0008): a first review beyond them is `review_limit`. Supersession
+  and withdrawal are never limited, and a withdrawal frees its place. Every qualifying review is a current one, so the
+  qualifying set always fits a decision's evidence list (25 ids). Before this, a version with 26 qualifying reviews could
+  not be accepted at all. Consents need no cap: at most 22 identities' consent can be required (21 contributors and an
+  owner who is none of them).
+- **Frozen reviews.** No review is superseded or withdrawn after the decision or once a later version exists. Later
+  scientific criticism or retraction of an adjudicated version needs its own approved lifecycle; none exists.
+- **Requalification (D-E10).** At the decision, each counted review must be current, `ok`, by another identity than the
+  decider, independent now and still authorized through the exact grant it was made under (decided 2026-12-16).
+  Another grant never stands in. A reviewer restricted, suspended or revoked, or one who has since joined the project
+  where members conflict, does not count. The historical review stays.
+- **Current eligibility, not a history (final review, 2026-12-16).** Qualification is current state. Restriction and
+  suspension end no grant, so a review that stopped counting while its reviewer was restricted or suspended (or, where
+  only live members conflict, a live member) counts again once that ends, under the same exact grant; consents alike.
+  An unresolved decision naming exactly that evidence, at an unchanged moderation revision, is then decided. There is no
+  global eligibility revision. An ended grant (revoked or renounced), a revoked identity, joining where former members
+  conflict, and an agreement text the domain no longer accepts end it for good. Any change in the qualifying or counted
+  set, at the same count and revision included, refuses the unresolved decision (`state_changed`).
+- **Consent (D-E11).** Only an identity whose consent the domain requires gives it, for itself, for the purpose
+  `publication`, under an agreement text the domain accepts (decided 2026-12-16: the owner and/or the version's
+  contributors; never inferred from attribution). It is never given after a decision (decided 2026-12-16). It counts at
+  a decision only while live, under a text the domain still accepts, its consenter active and unrestricted in the kind.
+  Withdrawal names the exact consent; a new consent is a new record. Unrelated to PLSI setup, installation or Mothership
+  consent; no legacy bridge.
+- **Restriction and withdrawal (decided 2026-12-16).** D7 is kept: a restricted or suspended consenter cannot withdraw
+  until that ends. There is no authentication exception, and meanwhile its consent counts at no decision. A permanently
+  revoked identity's consents never count again. Whether withdrawal must be possible during a restriction or
+  suspension is to be resolved before production publication (008F).
+- **Decisions (D-E12).** One final adjudication per version, `accept`, `revise` or `reject`. Revise and reject carry a
+  reason from a fixed configuration list (decided 2026-12-16); a revision needs a new version for further adjudication.
+  Acceptance needs:
+  - at least the domain's number (1 to 5) of distinct qualifying reviewers other than the decider, the two-person rule
+    holding in every kind;
+  - every required consent;
+  - a version declaring no external artifact (D-E9: `artifacts_unverified` until 008F).
+- **Exact state (§10.1).** A decision binds the version's moderation revision (its review records, consents and consent
+  withdrawals; a count, never a time). An acceptance also binds the exact ids of the qualifying reviews and counted
+  consents. Inside the transaction the revision must be unchanged and each list equal to the set that qualifies now, so
+  a request never applies to evidence its decider did not see. The evidence and the decision are written in one batch,
+  and the database rechecks and seals them.
+- **Supporting evidence versus the moderation history.** A decision's evidence holds only what it counted: the
+  qualifying `ok` reviews and the counted consents. Negative, superseded, withdrawn and non-qualifying reviews are not
+  evidence and stay, unchanged and uncopied, in the review history. No review record follows a decision, so the
+  version's review records and current reviews are exactly those it was decided beside, and its recorded revision gives
+  how many consent withdrawals preceded it. Limitation: events have second-granular times and no sequence, so two or
+  more same-second withdrawals of consents the decision did not count cannot each be placed before or after it; the
+  counted evidence and the review history are unaffected.
+- **Historical versus current.** A decision and its evidence are immutable. A later consent withdrawal, lost reviewer
+  authority or a new version changes neither. A decision is not a permission to publish: current publication
+  eligibility, which must respect current consent, is 008F's, and so is whether an accepted version may receive a
+  replacement consent after a withdrawal (consent is given only to the undecided head until then).
 
 ## 5. Last-steward protection (ID-2) [POLICY]
 
@@ -976,7 +1059,7 @@ the change: both commit, or neither does.
 | event id | `e_` and 32 lowercase hex digits, from 16 random bytes (D10) |
 | at | the service timestamp |
 | actor | the research id, or an explicit `bootstrap` or `operator` marker |
-| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b); `subject_create`, `version_create` (0007, 008E.2) |
+| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b); `subject_create`, `version_create` (0007, 008E.2); `review`, `review_supersede`, `review_withdraw`, `consent_grant`, `consent_withdraw`, `decide` (0008, 008E.3) |
 | target | the affected research id, code id or scope |
 | scope | `kind:<k>` or `project:<id>`; none for an event that concerns a whole identity |
 | detail | the minimal transition: role and scope, old and new credential version, code type and code id |
@@ -1240,6 +1323,25 @@ of parent refuses a second successor whatever the guard said. Numbers, never tim
 runner's checks and the domain's author menu now; the parent, the head and contributor eligibility are consumed by the
 change and are not replay checks.
 
+[008E.3, local] Reviews, consents and decisions (§4.8) follow the same request identity, and each binds into its
+fingerprint the record or state it was built on:
+- a review: the project, the exact version, its digest, the recommendation and the grant;
+- a supersession: the same, with the exact current review it replaces;
+- a review withdrawal: the project and that exact review;
+- a consent: the project, the exact version, its digest, the purpose, the agreement text and the expected consent
+  revision of (version, caller), its consents and withdrawals there;
+- a consent withdrawal: the project and the exact consent;
+- a decision: the project, the exact version, the outcome, the reason, the steward grant, the expected moderation
+  revision and, for an acceptance, the exact review and consent evidence as two canonical id lists (ascending,
+  distinct).
+
+A stale supersession or withdrawal never replaces or retracts a later record (`review_not_found`, `consent_not_found`).
+A stale consent never re-consents after a withdrawal (`state_changed`). A stale or competing decision never applies to
+other evidence (`state_changed`, `already_decided`). Counts, never times, so same-second transitions are told apart. A
+committed request is acknowledged from its event while its caller is authenticated and, for a review, a supersession or
+a decision, its grant still gives it the role over the project; the state the change consumed is never a replay check,
+so a decision is acknowledged after its consent was withdrawn.
+
 ## 11. What the storage-adapter proposal may rely on [DIRECTION]
 
 - One authoritative transaction per protected mutation, holding the §3.4 checks, the operation's guard, the change and
@@ -1251,8 +1353,9 @@ change and are not replay checks.
   authority, single use of a code, once-only initialization, and the last-steward guard.
 - node:sqlite is the only local test store for now (Task 007 decision D6), and its results are labelled as
   node:sqlite evidence. Atomicity in production needs P2 [VERIFY].
-- Not yet available to rely on: the review, decision and shared transaction interfaces (§1.3), recovery (§7), and the
-  Gazette and Geroprotectors capabilities (DOMAIN). The version interface exists locally since 008E.2 (§4.7).
+- Not yet available to rely on: the shared transaction interface for domain guards and effects (§1.3, 008E.4),
+  recovery (§7), and the Gazette and Geroprotectors capabilities (DOMAIN). The version interface exists locally since
+  008E.2 (§4.7), the review, consent and decision interfaces since 008E.3 (§4.8).
 - [008E.2, D-E6] The one exemption from the 1 KiB bound-value limit (D11, O14): a scientific version's validated
   content, at most 16,384 UTF-8 bytes, bound only through the adapter's opaque content value and only as `@content` of
   the content insert. Every other bound string keeps the 1 KiB limit, under any name; the 100-name, 100,000-byte SQL
@@ -1338,6 +1441,8 @@ canon-v1, never carried over.
 - Losing a credential never transfers project ownership automatically. Ownership succession and recovery are
   DEFERRED.
 - Detailed conflict-of-interest rules are left to the later Gazette review (DOMAIN).
+- [008E.3, local] The shared kernel enforces these rules for every kind (§4.8). A Gazette-shaped synthetic domain
+  (one review, live and former members excluded, the owner's consent) shows them; no Gazette domain is registered.
 - This contract implements no Gazette capability. Members, membership codes, candidates, the consent flow,
   publication, withdrawal and Drive access are all DOMAIN.
 
@@ -1425,6 +1530,24 @@ Evidence for 008E.1b is node:sqlite and Node's WebCrypto only, one call at a tim
 Evidence for 008E.2 is node:sqlite and Node's WebCrypto only, one call at a time; competing versions are interleaved
 sequentially, never concurrent.
 
+[008E.3] Migration 0008 and the review, consent and decision operations add these to P1, P2 and P3:
+- `DROP TRIGGER` and re-creation of the two scientific shape rules in a migration, with the exact version-7
+  precondition aborting first;
+- triggers reading views over views (`coord_project_authority` over `coord_effective_roles` and
+  `coord_effective_project_roles`, `coord_current_reviews`), and `json_each` over bound lists in guards, effects and
+  post-conditions;
+- the `changes` of the two-part evidence `INSERT ... SELECT ... UNION ALL` over two `json_each` lists, and per-row
+  trigger visibility within it; the rollback of a 7-statement decision aborted at any statement;
+- two decisions on one version racing: at most one commits (the guard, the partial unique index on `decide` events and
+  `coord_decisions.version_id`);
+- correlated references to the guard's joined rows inside FROM-clause subqueries (the qualifying and counted evidence
+  sets and the required participants of a decision), shown on node:sqlite's SQLite 3.54.1, not on D1's version;
+- a rule counting a view of the table it guards (`coord_reviews_capacity` over `coord_current_reviews`; final review);
+- each rule refusing on its own whatever the firing order (the suite also passes with every trigger re-created in
+  reverse order: a scratch experiment, not D1 evidence).
+Evidence for 008E.3 is node:sqlite and Node's WebCrypto only, one call at a time; competing decisions are interleaved
+sequentially, never concurrent.
+
 ## 16. Other superseded parts of the Consolidation 06 proposal
 
 | Consolidation 06 | Now |
@@ -1473,7 +1596,7 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | **Decided (D2, D5, §9.5)** | — | — |
 | O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | **Event ids decided (D10, §10).** Visibility, export and retention stay OPEN | PA (export and retention); audit reads need the visibility policy | before any audit read; before production |
 | O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements, with one exemption for a scientific version's validated content (16 KiB, §11; 008E.2). Failure throttles stay OPEN for the endpoint stage, and so do version quotas and storage-abuse prevention for scientific records (008E.2 final review) | PA | the endpoint proposal |
-| O15 | the shared version, review, decision and transaction interfaces | **Version interface decided (008E Phase A, D-E5 to D-E9; 008E.2, §4.7)** and local. Review, decision and the transaction interface for domain guards and effects: 008E.3 and 008E.4 | SK, GZ | 008E.3, 008E.4 |
+| O15 | the shared version, review, decision and transaction interfaces | **Version interface decided (008E Phase A, D-E5 to D-E9; 008E.2, §4.7)** and local. **Review, consent and decision interfaces decided (D-E9 to D-E12; 008E.3, §4.8)** and local. The transaction interface for domain guards and effects: 008E.4 | SK, GZ | 008E.4 |
 | O16 | canon-v1: A4, A5, Python parity, the Workers runtime | **A4 and A5 decided (D-E5, D-E6; §13).** Python parity and the Workers runtime stay OPEN | GZ, PA (and any client-side digest) | §13 |
 | O17 | whether a project can exist in a kind that is not yet initialized | **Decided (008E Phase A, D-E1):** no; local since 008E.1a (`kind_uninitialized`, and `coord_projects.kind` references `coord_kind_init`) | — | — |
 
@@ -1730,3 +1853,31 @@ the record is kept outside this repository (`plsi-investigations/consolidation-0
 | Verified: the contributor set is exactly the intended one at commit (never a count alone) and sealed after | §4.7 |
 | `no_change` refuses only an immediate successor with the parent's digest and whole contributor set; no global digest uniqueness | §4.7, §10.1 |
 | Endpoint readiness: version quotas and storage-abuse prevention; P3 for the 16 KiB bound value; Python canon-v1 parity before any client computes an authoritative digest | §13, §15, O14 |
+
+**Decisions for 008E.3 (task approval and narrow decisions, 2026-12-16).** The record is kept outside this repository
+(`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`, §11).
+
+| Decision | Recorded in |
+|---|---|
+| D-E9 to D-E12 implemented: exact-version reviews, consent and decisions; reviewers requalified at the decision; one final adjudication per version, distinct from withdrawal and current publication eligibility; no acceptance of an artifact-bearing version before 008F | §4.8 |
+| Consent participants: a domain requires the owner's and/or the version's contributors' consent, or nobody's; only a required identity consents, for itself; consent is required for acceptance only | §4.8, §4.1 |
+| Kernel exclusion of every contributor of any version of the subject (besides the owner and the version's own contributors); a domain may exclude live members and/or former members | §4.8, §4.1 |
+| A review counts only while the exact grant it was made under is effective; another grant never stands in | §4.8 |
+| D7 kept: no consent withdrawal while restricted in the kind or suspended, and no authentication exception; such a consent counts at no decision meanwhile | §4.8 |
+| No veto: a current `revise` or `reject` review does not block an acceptance | §4.8 |
+| Decision reasons: `scope`, `methods`, `evidence`, `presentation`, `integrity`, `other` (configuration) | §4.8 |
+| Consent is given only to the undecided head; whether an accepted version may be re-consented is 008F's | §4.8 |
+| A review withdrawal is final for that version | §4.8 |
+| Taken in the task, for review: the decision binds its exact evidence lists as well as the moderation revision; a consent grant binds its consent revision; reviews and consents echo the digest; authority before `project_not_found`; the role recorded on a review; a withdrawal needs no grant; reviews frozen at the decision; `no_change` for a supersession; refusals before the store for an unsupported purpose, consent or agreement; the `publication` purpose; at most 25 evidence ids per list; one evidence table (7 statements) | §10.1; relay/README.md (008E.3) |
+
+**Decisions on the 008E.3 final review (2026-12-16).** The implementation approved subject to the verification below;
+the record is kept outside this repository (`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`, §12).
+
+| Decision | Recorded in |
+|---|---|
+| Approved: the decisions above and the thirteen choices taken in the task; one final adjudication per version; accept, revise and reject; independent reviewer and steward authority; the exact authorizing grant kept on each review; current eligibility rechecked at the decision; several grants counted as one identity; historical contributor exclusion; member and former-member exclusions by domain; exact-version consent and exact-record withdrawal; decisions kept after a withdrawal; no acceptance of an artifact-bearing version before 008F; no veto; reviews frozen at the decision or a supersession | §4.8 |
+| Correction: at most 25 current reviews per version (`review_limit`; a withdrawal frees its place), so the qualifying set always fits the evidence list; the exact-set binding unchanged; statements unchanged | §4.8 |
+| Verified: current-state eligibility (the same evidence eligible again is decided; no global eligibility revision); an ended grant never qualifies through a replacement; any changed qualifying or counted set refuses | §4.8, §10.1 |
+| Historical contributor independence is a conservative initial policy; the Geroprotectors domain design may review it for long-lived communal records | §4.8 |
+| Supporting evidence apart from the complete moderation history; the history is never copied into the evidence; the same-second ordering limitation for uncounted consent withdrawals | §4.8 |
+| Open for 008F: consent withdrawal during a restriction or suspension, before production publication; replacement consent after a historical acceptance; later criticism or retraction needs its own lifecycle | §4.8 |

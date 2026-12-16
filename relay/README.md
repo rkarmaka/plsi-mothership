@@ -10,7 +10,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | Module | Job |
 |---|---|
 | `index.js` | entry: the `ROUTES` table (method, KV need, enrollment gate, D1 need) and dispatch; anything else goes to the static assets |
-| `config.js` | every tunable: lifetimes (`TTL`), body caps (`MAX`), rate limits (`LIMITS`); COORD code and membership-offer lifetimes, the recovery window, issuance and project-creation quotas and the restriction and suspension reason codes (`COORD`) |
+| `config.js` | every tunable: lifetimes (`TTL`), body caps (`MAX`), rate limits (`LIMITS`); COORD code and membership-offer lifetimes, the recovery window, issuance and project-creation quotas and the restriction, suspension and scientific-decision reason codes (`COORD`) |
 | `join.js` | `/join/issue` and `/enroll`: one-time enroll codes for an install token |
 | `invites.js` | `/admin/invite`, `/admin/invite/status` and `/pro/claim`: one-time professional invites |
 | `relay.js` | `/relay`: kind gate, parking, the `relay_ref` forward |
@@ -27,7 +27,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11); the one bound-value exemption, `contentValue()`, for a version's content (008E.2) |
 | `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard, the minter for enrollment, `successorMinter()` for rotation and its recovery (it mints only under the key that authenticated the credential), and `credentialOf()` for rotation recovery alone; no route uses it yet |
 | `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET`, their format and that they share no key material; the one constant-time check of a presented secret |
-| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_`, `m_`, `o_` and `v_` ids |
+| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_`, `m_`, `o_`, `v_`, `w_`, `n_` and `k_` ids |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
 | `coord-authority.js` | SQL conditions for guards and post-conditions: role held, grant effective, last steward over `coord_effective_roles` (COORD §4.4, §5); a live restriction; the expected prior state of a lifecycle change (008D.1) |
 | `coord-voids.js` | the codes a restriction, suspension or permanent revocation voids, read from migration 0004's one definition: the guard's count, the effect, the post-condition and the redemption check (008D.1); no route uses it yet |
@@ -41,12 +41,16 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-revoke.js` | an identity's permanent revocation of itself (COORD §9.1); no route uses it yet |
 | `coord-rotate.js` | an identity's rotation of its own credential and the commit-reveal recovery of a lost rotation answer (COORD §9.1, §9.4); no route uses it yet |
 | `coord-fields.js` | the strict request-field check every operation since 008D.2 makes first (COORD §10.1); no route uses it yet |
-| `coord-domains.js` | the static domain registration (008E.1a skeleton; 008E.2 author, attribution and artifacts choices): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
+| `coord-domains.js` | the static domain registration (008E.1a skeleton; 008E.2 author, attribution and artifacts choices; 008E.3 reviews, conflicts, consent and agreements choices): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
 | `coord-projects.js` | project creation in an initialized kind, owner-led or communal as the kind's domain chooses, within a per-creator quota (008E.1a); no route uses it yet |
 | `coord-membership.js` | membership offers bound to one identity, their cancellation and acceptance, leaving and removal (008E.1a); no route uses it yet |
 | `coord-project-roles.js` | project-scoped steward and reviewer roles (008E.1b): project role-code issuance, cancellation and redemption by a kind steward and the bound identity, revocation and renunciation of an exact project grant; no route uses it yet |
 | `coord-content.js` | a scientific version's content (008E.2): the strict canon-v1 read, the 16 KiB UTF-8 limit, the declared artifact references and the relay's `sha256:` digest; the only module that imports `canon.js`; no route uses it yet |
 | `coord-subjects.js` | scientific subjects and immutable versions with their content and contributors (008E.2): `createSubject`, `createVersion`; no route uses it yet |
+| `coord-eligibility.js` | the SQL conditions of scientific eligibility (008E.3): the kernel's exclusions and a domain's conflicts, review requalification, the consents a decision counts, the moderation and consent revisions; no route uses it yet |
+| `coord-reviews.js` | independent reviews of an exact version (008E.3): `reviewVersion`, `supersedeReview`, `withdrawReview`; no route uses it yet |
+| `coord-consent.js` | exact-version scientific consent (008E.3): `grantConsent`, `withdrawConsent`; no route uses it yet |
+| `coord-decisions.js` | the one final scientific adjudication of an exact version (008E.3): `decideVersion`; no route uses it yet |
 
 ## Parking and forwarding
 
@@ -1806,6 +1810,268 @@ Kept for 008E.3 (none implemented here):
 - consent withdrawal distinct from the historical consent (D-E11), and historical approval distinct from current
   publication eligibility;
 - acceptance of any version that declares external artifacts refused until 008F's verification exists (D-E9).
+
+## Independent reviews, exact-version consent and scientific decisions (008E.3)
+
+The subject-independent scientific adjudication: independent reviews of an exact version, exact-version consent and its
+withdrawal, and the one final scientific decision on a version. Migration 0008 (schema version 8), four modules,
+`coord-eligibility.js`, `coord-reviews.js`, `coord-consent.js` and `coord-decisions.js`, and narrow changes to
+`coord-domains.js` (four scientific choices), `coord-op.js` (event fields), `coord-ids.js` (`w_`, `n_`, `k_`) and
+`config.js` (decision reasons and the review capacity). No route, endpoint, binding, secret value or production domain; no publication,
+retraction, external withdrawal effect, artifact fetch or verification, outbox, Drive access, task, claim or
+leaderboard. Each input is exactly the fields shown (`coord-fields.js`).
+
+**Policies.** Approved in 008E Phase A (D-E9 to D-E12, 2026-12-13); the narrow decisions taken before implementation on
+2026-12-16 are marked.
+- Every review, consent and decision names one exact immutable version. Only the undecided head of a subject takes a
+  review record, a consent or a decision (Phase A). A consent is withdrawn at any later time.
+- Approval is never inferred from membership, ownership, attribution, authorship, the submission of a version, an
+  artifact's availability or a role alone. Scientific authority and independence are separate requirements.
+- A reviewer needs an effective reviewer or steward grant covering the project, from either source: a kind grant over
+  every project of its kind, or a project grant (COORD §14). A decider needs an effective steward grant covering it.
+- Kernel exclusions, in every kind: neither the project's owner nor any contributor (creator or attributed) of any
+  version of the subject reviews or decides it. The subject-wide part was decided 2026-12-16. A domain adds live
+  members, former members or both (decided 2026-12-16); departure is never independence unless the domain says so.
+- A review counts towards a decision only while the exact grant it was made under is effective (decided 2026-12-16).
+  Another grant of the same identity never stands in for it; a reviewer re-appointed must supersede its review under the
+  new grant.
+- Recommendations are `ok`, `revise` and `reject`; only `ok` qualifies, and a negative review vetoes nothing (decided
+  2026-12-16). Withdrawing a review is final for that version (decided 2026-12-16).
+- At most 25 current reviews per version, of any recommendation (`COORD.limits.reviews`; decided at the final review,
+  2026-12-16): a first review beyond them is `review_limit`, in the guard and in 0008's rule. Supersession and
+  withdrawal are never limited, and a withdrawal frees its place.
+- Consent: only an identity whose consent the domain requires gives it, for itself (the owner and/or the version's
+  contributors, decided 2026-12-16), for one purpose (`publication`), under one agreement-text version the domain
+  accepts. It is required for acceptance only. A consent is never given after a decision (decided 2026-12-16).
+- Restriction and suspension (decided 2026-12-16): D7 is kept. A restricted or suspended consenter cannot withdraw until
+  that ends, and meanwhile its consent counts at no decision. There is no authentication exception.
+- One final decision per version: `accept`, `revise` or `reject`; revise and reject carry a reason from
+  `COORD.reasons.decision` (`scope`, `methods`, `evidence`, `presentation`, `integrity`, `other`; decided 2026-12-16).
+- Acceptance: at least the domain's number (1 to 5) of distinct identities, other than the decider, with a qualifying
+  review; every required consent; and a version that declares no external artifact (D-E9). The two-person rule holds in
+  every kind.
+
+**Operations.** Each is one protected change in the kind's scope, so the runner checks the exact schema, the registered
+kind, and the caller's current credential, active and unrestricted there. A kind with no domain is `kind_unsupported`
+before anything is sent.
+
+| Operation | Input (exactly) | Refusals after the runner's, in order | Answer | Statements |
+|---|---|---|---|---|
+| `reviewVersion` (`coord-reviews.js`) | `{kind, project_id, version_id, digest, verdict, grant_id, nonce}` | `not_reviewer` (also on a replay), `project_not_found`, `version_not_found`, `not_independent`, `already_decided`, `version_superseded`, `digest_mismatch`, `review_exists`, `review_limit`, `id_collision` | `{ok, replay, kind, project_id, version_id, review_id}` | 5 |
+| `supersedeReview` | `{kind, project_id, review_id, digest, verdict, grant_id, nonce}` (`review_id`: the current review replaced) | `not_reviewer` (also on a replay), `project_not_found`, `review_not_found`, `not_independent`, `already_decided`, `version_superseded`, `digest_mismatch`, `no_change`, `id_collision` | as above, with the new record's id | 5 |
+| `withdrawReview` | `{kind, project_id, review_id, nonce}` | `project_not_found`, `review_not_found`, `already_decided`, `version_superseded`, `id_collision` | as above, with the withdrawal record's id | 5 |
+| `grantConsent` (`coord-consent.js`) | `{kind, project_id, version_id, digest, purpose, agreement, rev, nonce}` | before the store: `purpose_unsupported`, `consent_unsupported`, `agreement_unsupported`; then `project_not_found`, `version_not_found`, `not_permitted` (also on a replay), `already_decided`, `version_superseded`, `digest_mismatch`, `state_changed`, `consent_exists`, `id_collision` | `{ok, replay, kind, project_id, version_id, consent_id}` | 5 |
+| `withdrawConsent` | `{kind, project_id, consent_id, nonce}` | `project_not_found`, `consent_not_found` | as above | 5 |
+| `decideVersion` (`coord-decisions.js`) | `{kind, project_id, version_id, outcome, reason, grant_id, rev, reviews, consents, nonce}` | before the store: `reason_unsupported`; then `not_steward` (also on a replay), `project_not_found`, `version_not_found`, `not_independent`, `already_decided`, `version_superseded`, `artifacts_unverified`, `state_changed` (revision, then evidence), `reviews_insufficient`, `consent_missing`, `id_collision` | `{ok, replay, kind, project_id, version_id, decision_id, outcome}` | 7: guard, diagnosis, evidence, decision (each with its count assertion), post-conditions |
+
+- `digest` echoes the version's relay digest (Phase A §8.1); no client computes one.
+- `grant_id` names the caller's own grant: its authority is that exact grant. `not_reviewer` and `not_steward` come
+  before `project_not_found`, so a caller without authority learns nothing about projects (as 008E.1b).
+- `reason` is `''` for accept and a reason code otherwise. `reviews` and `consents` are strictly ascending ids, at most
+  25 each (one bound value of at most 1 KiB), and both `[]` unless accepting. Every set an acceptance must name fits:
+  at most 25 current reviews per version, and at most 22 required consents (21 contributors and an owner who is none of
+  them).
+- A refusal changes nothing and writes no event. A store failure, a lost response or an aborted batch is
+  `outcome_unknown`: send the identical request again, never with a new nonce.
+
+**Migration 0008.**
+- It asserts the store is exactly at version 7 and registers the six actions `review`, `review_supersede`,
+  `review_withdraw`, `consent_grant`, `consent_withdraw` and `decide`.
+- It adds the event columns `review_id` (`w_`), `consent_id` (`n_`) and `decision_id` (`k_`). Each review record,
+  consent, consent withdrawal and decision has exactly one event, and each version at most one `decide` event: unique
+  indexes, plus a rule that refuses a taken key before conflict resolution.
+- 0007's two shape rules are replaced with every earlier condition kept (DX1 shows the project rule differs by the six
+  actions alone; DX3 shows versions 7 and 8 agree on every earlier project and scientific action). The scientific shape
+  rule binds each new column to its actions. Every new event is by a research identity in a kind and names its project
+  and version. Reviews, supersessions and consent grants carry the version's digest; reviews, supersessions and
+  decisions carry their grant and its role (a decision's is `steward`); withdrawals carry neither.
+
+| Table (STRICT) | Content | Rules |
+|---|---|---|
+| `coord_reviews` | `id` (`w_`), `version_id`, `reviewer`, `verdict` (`ok`/`revise`/`reject`, NULL for a withdrawal), `grant_id`, `role`, `supersedes` (UNIQUE), `created_at`, `create_event` | from its own event, matching action, version, project, kind, reviewer, grant, role, time and digest; one first record per (version, reviewer); a supersession or withdrawal follows a review (never a withdrawal) of the same version by the same reviewer; only the undecided head; at most 25 current reviews per version (a first review beyond them refused); a review or supersession under the exact grant it records, effective and covering the project; its reviewer neither the owner nor a contributor of the subject; never updated or deleted |
+| `coord_consents` | `id` (`n_`), `version_id`, `rid`, `purpose`, `agreement` (`<name>/<n>`), `granted_at`, `grant_event`, `withdrawn_at`, `withdraw_event` | live when given, from its own `consent_grant` (the consenter is the event's actor); one live per (version, rid, purpose); only the undecided head; the consenter the project's owner or a contributor of the version, active and unrestricted; only the withdrawal fields change, once, by the consenter's own `consent_withdraw` naming this consent; never deleted |
+| `coord_decision_evidence` | `decide_event`, `review_id` or `consent_id` (exactly one) | written only by a `decide` event before its decision exists, so the decision seals it; a review counted is current, `ok`, of the decision's version, by another identity than the decider, independent, and still authorized through its own grant; a consent counted is live, of the version, by a participant active and unrestricted; never updated or deleted |
+| `coord_decisions` | `id` (`k_`), `version_id` (UNIQUE), `decider`, `grant_id`, `outcome`, `reason`, `rev`, `reviews`, `consents`, `decided_at`, `decide_event` | from its own `decide` event; only the head; the decider's exact effective steward grant covering the project; the decider independent; `rev` the version's moderation revision now; the counts equal its own evidence rows, reviews by as many distinct reviewers; accept needs `reviews >= 1` and no reason, revise and reject a reason and no evidence (CHECKs); an artifact-bearing version is never accepted; never updated or deleted |
+
+The view `coord_current_reviews` is each chain's last record when that is not a withdrawal. 0001 to 0007 are
+byte-identical (DX1 pins their hashes). No publication, outbox, task or verification table.
+
+**Authorization and independence.**
+
+| Identity | Review | Consent | Decide |
+|---|---|---|---|
+| project owner | never (kernel), whatever its grants | when the domain requires the owner's | never (kernel) |
+| creator or attributed contributor of any version of the subject | never (kernel) | when the domain requires the version's contributors (that version's only) | never (kernel) |
+| live member, former member | unless the domain's conflicts exclude it | no | unless the domain's conflicts exclude it |
+| kind or project reviewer, independent | through its grant | no | no |
+| kind or project steward, independent | through its grant | no | through its grant; its own review never counts |
+| restricted in the kind, suspended, revoked | no; its reviews do not count meanwhile (for ever once revoked) | no; its consents do not count meanwhile | no |
+| operator, bootstrap secret, enrollment | no (runner and shape rule) | no | no |
+
+**Review lifecycle.** A first review starts the reviewer's chain on the version. A supersession names the reviewer's
+current review by its exact id and adds a new record; a withdrawal does the same with no recommendation and ends the
+chain. Nothing is overwritten. A stale supersession or withdrawal, naming a record that is no longer current, is
+`review_not_found`, and a first review after any record is `review_exists`. One identity has one chain per version,
+however many grants it holds (WR5).
+
+**Exact-version consent and withdrawal.** A consent names one version record; equal content in another version is
+another record needing its own consent (CS4). A grant binds the consent revision of (version, caller): that identity's
+consents and withdrawals there, a count that only rises. An unresolved grant never re-consents after a withdrawal
+(`state_changed`), and a live consent makes it `consent_exists`. A withdrawal names the exact consent and never ends a
+later one (CS5). Whether a consent counts is decided at the decision. A recorded consent stays visible, together with
+whether it still counts.
+
+**Decisions, evidence and expected state.** The request binds the version's moderation revision `rev`: its review
+records, consents and consent withdrawals, a count that only rises and is never a time. It also binds, for an
+acceptance, the exact evidence: the ids of the qualifying reviews and of the counted consents. Inside the transaction
+the guard requires:
+- the revision unchanged;
+- each list equal to the qualifying or counted set now.
+
+So none of these can turn an unresolved request into a decision on evidence its decider did not intend:
+- a new, superseded or withdrawn review, including in the same second;
+- a new, withdrawn or replaced consent;
+- a reviewer's lost grant, restriction, suspension, revocation or new conflict;
+- a consenter's lost standing;
+- an agreement text the domain stopped accepting;
+- a competing decision or a later version.
+
+Each makes the request `state_changed`, `already_decided` or `version_superseded` (DC8, DC9). The decision then writes
+exactly the named evidence and its own row in one batch; 0008's rules recheck every evidence row and seal the set. A
+committed decision is acknowledged from its event while its grant still makes the caller a steward of the project. The
+revision, the evidence and the consents it consumed are never replay checks, and a replay writes nothing (DC10, DC13).
+
+**Historical decisions and current eligibility.** A decision is historical and immutable. A later consent withdrawal, a
+reviewer's lost authority or a new version never changes it or its evidence (DC10). It is not a permission to publish
+or distribute, and nothing here records publication. Current publication eligibility, which must respect current
+consent, is 008F's.
+
+**External artifacts (D-E9).** Accepting a version that declares any external artifact reference is
+`artifacts_unverified`, in the guard and in 0008's rule. Revise and reject remain (DC11). No locator is fetched, and no
+field can claim a verification.
+
+**Static domain registry** (`coord-domains.js`). `defineDomain` now requires four more fixed choices, with no callback,
+SQL or other field:
+- `reviews`: an integer from 1 to 5;
+- `conflicts`: a list, possibly empty, of `members` and `former_members`;
+- `consent`: a list, possibly empty, of `owner` and `contributors`;
+- `agreements`: 1 to 4 distinct `<name>/<n>` texts when consent names anyone, none otherwise. Removing a text makes its
+  consents stop counting: that is how a domain makes a wording change need new consent (D-E11).
+
+A communal domain cannot require the owner's consent. The kernel's exclusions, its minimum of one review and its consent
+rules hold whatever is chosen. Synthetic domains only.
+
+**Decisions taken in this task** (for the final review; the eight decided before implementation are marked above).
+- The decision binds the exact evidence lists as well as the revision (the task's preferred exact-state mechanism);
+  revise and reject carry none.
+- A consent grant binds the consent revision of (version, caller).
+- Reviews and consents echo the version's digest (Phase A §8.1).
+- Authority comes before `project_not_found`.
+- A review records its grant's role. A withdrawal needs no grant, only the reviewer's own current review on an open
+  version.
+- Reviews are frozen at the decision: none is added, superseded or withdrawn after it, and none after a later version.
+- `no_change` for a supersession with the same recommendation under the same grant.
+- `consent_unsupported`, `agreement_unsupported` and `purpose_unsupported` are refusals before the store.
+- The consent purpose is a one-value vocabulary, `publication`, recorded on each consent.
+- The evidence lists hold at most 25 ids each.
+- One evidence table for reviews and consents keeps the decision at 7 statements.
+
+**Final review (2026-12-16).** Every choice above and the eight earlier decisions were approved, with these findings and
+one correction. The record is kept outside this repository (`plsi-investigations`, decision record §12).
+- *Evidence capacity (correction, decided 2026-12-16).* Before it, a version with 26 qualifying `ok` reviews could not
+  be accepted: naming all 26 was `bad_request` (the list holds 25), naming any 25 `state_changed`. Revise and reject
+  still worked, and acceptance came back only if a reviewer withdrew or lost eligibility. Now a version has at most 25
+  current reviews, of any recommendation, so the qualifying set always fits; the exact-set binding is unchanged and
+  nothing is truncated or selected. Consents need no cap (at most 22 required identities). Statements unchanged (5, 7).
+- *Current eligibility versus the historical record.* Qualification is decided at the decision from current state. A
+  review stops counting while its reviewer is restricted in the kind, suspended or (where only live members conflict) a
+  live member, and counts again once that ends: restriction and suspension end no grant, so the exact grant is
+  effective again. An unresolved request naming exactly that evidence, at an unchanged revision, is then decided
+  (DC18–DC20); there is no global eligibility revision. Consents alike. An ended grant (revoked or renounced), a
+  revoked identity, joining where former members conflict, and an agreement text the domain no longer accepts end it
+  for good. Any change in the qualifying or counted set, including one at the same count and revision, is
+  `state_changed`.
+- *Exact authorizing grant.* A review made under an ended grant never counts again, whatever grant the reviewer holds or
+  receives; a new assessment under the new grant is a new record and moves the revision (DC5, DC18).
+- *Historical contributor independence* (contributors of any version of the subject never review or decide it) is a
+  conservative initial policy for the shared kernel; long-lived communal records may need it reviewed in the
+  Geroprotectors domain design. Unchanged here.
+- *Supporting evidence versus the moderation history.* The evidence holds only what the decision counted: the
+  qualifying `ok` reviews and the counted consents. Negative, superseded, withdrawn and non-qualifying reviews are not
+  evidence, are never copied into it and stay unchanged in `coord_reviews`. No review record follows a decision, so the
+  version's review records and current reviews are exactly those beside which it was decided; its `rev` gives how many
+  consent withdrawals preceded it (DC21). Limitation: events carry second-granular times and no sequence, so two or more
+  same-second withdrawals of consents the decision did not count cannot each be placed before or after it; the counted
+  evidence and the review history are unaffected.
+- *Frozen reviews.* No supersession or withdrawal after a decision or once a later version exists (WR6, WR7, WR13).
+  Later scientific criticism or retraction of an adjudicated version needs its own approved lifecycle; none exists.
+- *Consent withdrawal.* D7 kept for this local milestone: no withdrawal while restricted or suspended, and no
+  authentication bypass. Whether withdrawal must be possible during a restriction or suspension must be resolved before
+  production publication (008F). Whether an accepted version may receive a replacement consent after a withdrawal is
+  also 008F's; consent is given only to the undecided head until then.
+- *Historical decisions versus publication.* A decision stays as decided after any later withdrawal; current
+  publication eligibility is 008F's. An artifact-bearing version stays unacceptable until 008F verification exists.
+
+**Evidence.** node:sqlite and Node's WebCrypto, one call at a time, with helpers in `test/coord-synthetic.js`:
+- `test/coord-reviews.test.js` WR1–WR14 (WR13 withdrawal standing and the frozen chain, WR14 capacity: final review);
+- `test/coord-consent.test.js` CS1–CS11;
+- `test/coord-decisions.test.js` DC1–DC22 (DC18–DC20 unresolved requests across eligibility changes, DC21 the
+  moderation history, DC22 evidence capacity: final review);
+- `test/coord-science-rules.test.js` DX1–DX9 (DX9 the capacity rule: final review).
+
+Competing requests are interleaved sequentially; nothing ran on workerd or deployed D1. States written outside the
+operations are labelled:
+- raw SQL standing in for a defective statement or a bypassed guard (DX3–DX8), and one raw consent by a contributor
+  the domain does not require, which no operation writes (DC16);
+- an operation's SQL rewritten to mis-write an effect, or to drop guard checks (WR11, CS10, DC16). A check is dropped
+  by the guard's structure, its top-level conditions (`withoutCheck`, `test/coord-synthetic.js`), never by matching
+  the check's own text, so a mutant of that text cannot change what the test exercises;
+- rules dropped in rolled-back savepoints, to show another rule refusing alone (DX5, DX6, DX8, DX9);
+- a domain registry with another choice for a synthetic kind (DC7, DC20, DC22), standing for a later deployment.
+
+Each raw refusal breaks one rule and names it, beside a positive control. Where a row necessarily breaks two rules, the
+test accepts either message and shows the intended rule alone. The suite also passes with every trigger re-created in
+reverse order (a scratch experiment).
+
+The existing suites changed only where they pin the schema, the migration list, the action count, an event's fields or a
+domain's fields:
+- event fixtures gained `review_id`, `consent_id` and `decision_id`, all null;
+- "a newer schema" fixtures moved from 8 to 9 (C4, C5, C12, I2 and the coord-schema inserts);
+- the exact latest-migration pin moved from SX1 to DX1;
+- K1 and R13 count the six new actions;
+- C10 lists the four new tables, and C11 the new modules;
+- the DM tests, the synthetic domains and PR10's extra domain declare the four new choices, and DM5 runs every new
+  operation against a missing domain;
+- BZ1 and RZ2 list 0008.
+
+Required before any review, consent or decision endpoint (the earlier lists still apply):
+- authorized reads of reviews (chains and current), consents with whether each still counts, the moderation revision,
+  the consent revision, the qualifying and counted evidence sets, and decisions with their evidence, each with its own
+  policy. A decider needs the exact sets to build a request, a consenter its revision, a reviewer its grant ids;
+- throttling of reviews, supersessions and consents, since each moves the moderation revision and can delay a pending
+  decision (O14);
+- the review of the D7 interaction: a restricted or suspended consenter cannot withdraw meanwhile (its consent counts
+  nowhere), recorded with voluntary departure (008E.1a);
+- platform verification P1, P2 and P3 (COORD §15), including JSON functions and views over views in triggers, the
+  `changes` of the two-part evidence insert (and of an empty one, for revise and reject), correlated references inside
+  FROM-clause subqueries (the decision guard's evidence sets; shown on SQLite 3.54.1 only), `DROP TRIGGER` and
+  re-creation, and order-independent rules; P5;
+- the restore review extended to reviews, consents, withdrawals, decisions and their evidence; the operator runbook (O10).
+
+For 008E.4: static trusted domain guards and constrained transactional domain effects on a decision (at most two
+`dom_<kind>_*` statements; the decision has room), shared-kernel bypass tests, an explicit policy for successors
+following a rejection, and no production domain implementation; then the Gazette and Geroprotectors domain reviews
+(conflict details such as cooling-off periods, historical contributor independence for long-lived records, agreement
+wording, consent confirmation P4).
+
+For 008F:
+- external artifact verification records (exact version, artifact name, observed digest, locator class) with immutable
+  artifact snapshots and trusted locator handling, after which artifact-bearing versions can be accepted;
+- current publication eligibility from a historical acceptance and current consent, including whether an accepted version
+  whose consent was withdrawn may receive a replacement consent (not here: consent is given only before the decision);
+- the review of consent withdrawal during a restriction or suspension, before production publication;
+- publication and external withdrawal lifecycle, retraction and their external effects, through an outbox written in the
+  decision's batch (two statements reserved), its authorized execution and reconciliation.
 
 ## Limits
 

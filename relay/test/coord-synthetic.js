@@ -1,6 +1,7 @@
 // Synthetic domains, a test world and a forced random draw for the 008E tests only (coord-domains, coord-projects,
 // coord-membership; 008E.1b: coord-project-roles, coord-project-rules, with the project-role operations below; 008E.2:
-// coord-content, coord-subjects, coord-subject-rules, with the subject and version operations below). No production
+// coord-content, coord-subjects, coord-subject-rules, with the subject and version operations below; 008E.3:
+// coord-reviews, coord-consent, coord-decisions, coord-science-rules, with the operations below). No production
 // kind is registered anywhere: these kinds exist only in the node:sqlite fake (d1.js), inserted into coord_kinds by the
 // test schema, as the earlier suites insert kind_a to kind_c. Secrets, ids, handles and scientific content are
 // synthetic. Evidence: node:sqlite and Node's WebCrypto, one call at a time; competing requests are interleaved
@@ -23,6 +24,9 @@ import { cancelProjectRoleCode, issueProjectRoleCode, redeemProjectRoleCode, ren
 import { createProject } from '../public/_worker.js/coord-projects.js';
 import { acceptOffer, offerMembership } from '../public/_worker.js/coord-membership.js';
 import { createSubject, createVersion } from '../public/_worker.js/coord-subjects.js';
+import { reviewVersion, supersedeReview, withdrawReview } from '../public/_worker.js/coord-reviews.js';
+import { grantConsent, withdrawConsent } from '../public/_worker.js/coord-consent.js';
+import { decideVersion } from '../public/_worker.js/coord-decisions.js';
 import { dumps } from '../public/_worker.js/canon.js';
 import { credential } from '../public/_worker.js/research-auth.js';
 
@@ -40,14 +44,24 @@ export const UNKNOWN = refused('outcome_unknown');
 // 008E.2 scientific choices (author, attribution, artifacts): syn_owned lets the owner and members author, attribute
 // participants and reference external artifacts; syn_open (communal) lets members author, attributes nobody else and
 // allows no artifact reference; syn_shared lets only the owner author, attributing participants, no artifacts.
+// 008E.3 choices (reviews, conflicts, consent, agreements): syn_owned is Gazette-shaped (one qualifying review, live and
+// former members excluded, the owner's consent under either of two agreement texts); syn_open needs two reviewers,
+// excludes no member and needs nobody's consent; syn_shared needs one review, excludes live members only, and needs
+// the owner's and every contributor's consent.
+export const AGREEMENT = 'syn_publication/2';
+export const OLD_AGREEMENT = 'syn_publication/1';
 export const OWNED = defineDomain({ kind: 'syn_owned', ownership: 'owner_led', create: ['any'], offer: ['owner'],
-  remove: ['owner', 'kind_steward'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'referenced' });
+  remove: ['owner', 'kind_steward'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'referenced',
+  reviews: 1, conflicts: ['members', 'former_members'], consent: ['owner'], agreements: [AGREEMENT, OLD_AGREEMENT] });
 export const OPEN = defineDomain({ kind: 'syn_open', ownership: 'communal', create: ['kind_steward'],
-  offer: ['kind_steward'], remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none' });
+  offer: ['kind_steward'], remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none',
+  reviews: 2, conflicts: [], consent: [], agreements: [] });
 export const SHARED = defineDomain({ kind: 'syn_shared', ownership: 'owner_led', create: ['kind_steward'],
-  offer: ['owner', 'kind_steward'], remove: ['owner'], author: ['owner'], attribution: 'participants', artifacts: 'none' });
+  offer: ['owner', 'kind_steward'], remove: ['owner'], author: ['owner'], attribution: 'participants', artifacts: 'none',
+  reviews: 1, conflicts: ['members'], consent: ['owner', 'contributors'], agreements: ['syn_shared/1'] });
 const NEW = defineDomain({ kind: 'syn_new', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'],
-  author: ['owner', 'member'], attribution: 'participants', artifacts: 'none' });
+  author: ['owner', 'member'], attribution: 'participants', artifacts: 'none', reviews: 1, conflicts: [],
+  consent: ['owner'], agreements: ['syn_new/1'] });
 export const DOMAINS = registry(OWNED, OPEN, SHARED, NEW);
 export const K = Object.freeze({ owned: 'syn_owned', open: 'syn_open', shared: 'syn_shared', fresh: 'syn_new',
   bare: 'syn_bare' });
@@ -96,6 +110,18 @@ export async function world() {
     bare: await initialize(d1, K.bare, A), open: await initialize(d1, K.open, S) };
   d1.control.calls = 0;
   return d1;
+}
+
+// n further synthetic identities (label 0 to label n-1), each appointed a reviewer of the kind by its first steward A
+// (syn_owned unless named), for the review-capacity tests. Returns [[rid, grant], ...] in that order.
+export async function reviewers(d1, n, { kind = K.owned, label = 'many' } = {}) {
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    const r = rid(`${label} ${i}`);
+    states.addIdentity(d1, r, `${label}${i}`);
+    out.push([r, await appoint(d1, A, r, 'reviewer', kind)]);
+  }
+  return out;
 }
 
 // rid appointed to a role in the kind by an effective steward of it, through a role code. Returns the grant id.
@@ -232,3 +258,71 @@ export async function versionS(d1, by, p, o, parent, content, { kind = K.owned, 
 }
 // The head of subject o, as an authorized read would give it: the version with the highest number.
 export const head = (d1, o) => get(d1, 'SELECT id, n FROM coord_versions WHERE subject_id = ?1 ORDER BY n DESC LIMIT 1', o);
+
+// 008E.3: reviews, consent and decisions, each with a fresh nonce unless the options name one, in syn_owned unless they
+// name a kind. A review or supersession echoes the version's digest and names the reviewer's grant; a consent names the
+// current agreement text and its consent revision; a decision names its moderation revision, and for an acceptance the
+// qualifying reviews and counted consents, each as an authorized read would give them (computed here, independently).
+export const digestOf = (d1, v) => get(d1, 'SELECT digest FROM coord_versions WHERE id = ?1', v)?.digest
+  ?? `sha256:${'0'.repeat(64)}`; // an unknown version: any well-formed digest
+export const modRev = (d1, v) => get(d1, 'SELECT (SELECT count(*) FROM coord_reviews WHERE version_id = ?1) '
+  + '+ (SELECT count(*) + count(withdrawn_at) FROM coord_consents WHERE version_id = ?1) AS n', v).n;
+export const consentRev = (d1, v, r) => get(d1, 'SELECT count(*) + count(withdrawn_at) AS n FROM coord_consents '
+  + 'WHERE version_id = ?1 AND rid = ?2', v, r).n;
+export async function reviewR(d1, by, p, v, grant, { kind = K.owned, tv = 1, binding = d1, verdict = 'ok', ...over } = {}) {
+  return reviewVersion(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, version_id: v,
+    digest: digestOf(d1, v), verdict, grant_id: grant, nonce: nonce(), ...over });
+}
+export async function supersedeR(d1, by, p, w, grant, { kind = K.owned, tv = 1, binding = d1, verdict = 'ok', ...over } = {}) {
+  const v = get(d1, 'SELECT version_id FROM coord_reviews WHERE id = ?1', w)?.version_id;
+  return supersedeReview(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, review_id: w,
+    digest: v ? digestOf(d1, v) : `sha256:${'0'.repeat(64)}`, verdict, grant_id: grant, nonce: nonce(), ...over });
+}
+export const withdrawR = async (d1, by, p, w, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) => withdrawReview(
+  binding, DOMAINS, await cred(by, tv), { kind, project_id: p, review_id: w, nonce: nonce(), ...over });
+export async function consentC(d1, by, p, v, { kind = K.owned, tv = 1, binding = d1, agreement = AGREEMENT, ...over } = {}) {
+  return grantConsent(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, version_id: v,
+    digest: digestOf(d1, v), purpose: 'publication', agreement, rev: consentRev(d1, v, by), nonce: nonce(), ...over });
+}
+export const withdrawC = async (d1, by, p, n, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) => withdrawConsent(
+  binding, DOMAINS, await cred(by, tv), { kind, project_id: p, consent_id: n, nonce: nonce(), ...over });
+// The current reviews of v other than the decider's, 'ok' (an authorized read; qualification is the relay's), and the
+// live consents of v, each ascending.
+export const okReviews = (d1, v, decider) => rows(d1, 'SELECT id FROM coord_current_reviews WHERE version_id = ?1 '
+  + "AND verdict = 'ok' AND reviewer IS NOT ?2 ORDER BY id", v, decider).map((r) => r.id);
+export const liveConsents = (d1, v) => rows(d1, 'SELECT id FROM coord_consents WHERE version_id = ?1 '
+  + 'AND withdrawn_at IS NULL ORDER BY id', v).map((r) => r.id);
+export async function decideD(d1, by, p, v, grant, { kind = K.owned, tv = 1, binding = d1, outcome = 'accept',
+  ...over } = {}) {
+  const accept = outcome === 'accept';
+  return decideVersion(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, version_id: v, outcome,
+    reason: accept ? '' : 'methods', grant_id: grant, rev: modRev(d1, v), reviews: accept ? okReviews(d1, v, by) : [],
+    consents: accept ? liveConsents(d1, v) : [], nonce: nonce(), ...over });
+}
+
+// A guard with its checks matching `pattern` made always true, as a defective guard would be: the guard statement (the
+// INSERT of the event) is split at its top-level WHERE into its top-level checks, parentheses balanced outside quotes,
+// and each matching check c becomes (1 OR c), so every value it binds stays bound.
+export function withoutCheck(pattern) {
+  return (sql) => {
+    if (!sql.startsWith('INSERT INTO coord_events')) return sql;
+    const top = [];
+    let depth = 0;
+    for (let i = 0, quote = null; i < sql.length; i += 1) {
+      const ch = sql[i];
+      if (quote) { if (ch === quote) quote = null; continue; }
+      if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === '(') depth += 1;
+      else if (ch === ')') depth -= 1;
+      else if (depth === 0) top.push(i);
+    }
+    const where = top.find((i) => sql.startsWith(' WHERE ', i));
+    const parts = [];
+    let from = where + 7;
+    for (const i of top.filter((j) => j > where && sql.startsWith(' AND ', j))) { parts.push(sql.slice(from, i)); from = i + 5; }
+    parts.push(sql.slice(from));
+    const kept = parts.map((c) => (pattern.test(c) ? `(1 OR ${c})` : c));
+    assert.ok(kept.some((c, i) => c !== parts[i]), `no check matches ${pattern}`);
+    return `${sql.slice(0, where + 7)}${kept.join(' AND ')}`;
+  };
+}

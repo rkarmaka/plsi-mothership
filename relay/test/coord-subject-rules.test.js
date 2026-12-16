@@ -105,10 +105,12 @@ test('SX1 0007 applies after 0006 and records version 7; 0001 to 0006 are unedit
     ['0006_project_roles.sql', '42dbded9bdfc5babb066a962307c7753d6c3e3cc7100607a1151c83c4f1ba6c2']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL(f, MIGRATIONS))).digest('hex'), digest, f);
   }
-  // The latest migration: the whole list and the schema version exactly (earlier migrations' tests pin their prefix).
-  assert.deepEqual(migrations(), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
-    '0004_identity_lifecycle.sql', '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql']);
-  assert.equal(SCHEMA_VERSION, 7);
+  // 0007 is the seventh migration. The whole list and SCHEMA_VERSION exactly are pinned by the latest migration's own test
+  // (008E.3: DX1).
+  assert.deepEqual(migrations().slice(0, 7), ['0001_coord_schema.sql', '0002_research_identity.sql',
+    '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql', '0005_projects_membership.sql', '0006_project_roles.sql',
+    '0007_subjects_versions.sql']);
+  assert.ok(SCHEMA_VERSION >= 7);
   const v6 = migrated(6);
   const v7 = migrated(7);
   const versions = (db) => rows(db, 'SELECT version FROM coord_schema ORDER BY version').map((r) => r.version);

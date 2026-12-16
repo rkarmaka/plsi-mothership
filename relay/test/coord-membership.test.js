@@ -46,7 +46,8 @@ const tables = (d1) => Object.fromEntries(rows(d1, "SELECT name FROM sqlite_mast
 const changed = (before, after) => Object.keys(after).filter((t) => JSON.stringify(before[t]) !== JSON.stringify(after[t]));
 // The fields no membership event carries: a role, a code, the lifecycle fields and (008E.2) a scientific record's.
 const NO_LIFECYCLE = Object.freeze({ role: null, code_id: null, restriction_id: null, suspension_id: null, gen: null, tv: null,
-  voided: null, subject_id: null, version_id: null, digest: null });
+  voided: null, subject_id: null, version_id: null, digest: null,
+  review_id: null, consent_id: null, decision_id: null });
 
 // The operations, each with a fresh nonce unless the options name one; an offer expects the current revision unless
 // the options name `rev`: what a client reads before it sends.
