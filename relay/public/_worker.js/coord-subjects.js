@@ -24,6 +24,14 @@
 // contributor list, so a reused nonce with other content or contributors is request_reused. Numbers, not times, order
 // versions. A successor identical to its parent (same digest, creator and attributed contributors) is no_change
 // (decided 2026-12-15); a version that only corrects its contributors is allowed.
+// After a rejection (008E.4): the kind's domain chooses explicitly (coord-domains.js `after_rejection`). 'allow': an
+// author may create the successor of a rejected head, as of any other head. 'deny': a parent with a 'reject' decision
+// takes no successor (rejection_final), checked inside the transaction after the head check, and required again before
+// commit, written independently, of the stored version's own parent, so a guard that omitted the check aborts the batch
+// instead of committing the successor. Either way the rejected version and its decision stay as they are, a successor
+// never erases the rejection, a parent accepted or sent back for revision takes its successor as before, and neither is
+// a replay check: a committed successor is acknowledged from its event, not judged again as a new request. The policy
+// governs a subject's lineage only: another subject may hold the same content.
 // Each operation is one protected change (coord-op.js) in the kind's scope: the runner checks the exact schema, the
 // registered kind and the caller's current credential, active and unrestricted there. The project must be of that kind
 // (project_not_found otherwise). Statements: 11 for a subject (subject, version, content and contributors: four
@@ -87,6 +95,12 @@ async function begun(domains, input, names, valid) {
 const PROJECT = 'LEFT JOIN coord_projects AS p ON p.id = @project_id AND p.kind = @scope_kind';
 const FOUND = { error: 'project_not_found', sql: 'p.id IS NOT NULL' };
 const author = (domain) => ({ error: 'not_permitted', sql: allowed(domain, 'author'), replay: true });
+// (008E.4) Unless the domain allows a successor after a rejection, the parent q has no 'reject' decision (the guard),
+// and, before commit, the new version's stored parent has none (the post-condition).
+const FINAL = { error: 'rejection_final',
+  sql: "NOT EXISTS (SELECT 1 FROM coord_decisions AS rd WHERE rd.version_id = q.id AND rd.outcome = 'reject')" };
+const FINAL_HELD = 'EXISTS (SELECT 1 FROM coord_versions AS nv WHERE nv.id = @version_id AND NOT EXISTS (SELECT 1 '
+  + "FROM coord_decisions AS nd WHERE nd.version_id = nv.parent AND nd.outcome = 'reject'))";
 
 // Each listed contributor is, now, the project's owner or a live member, active and unrestricted in the kind, and not
 // the caller (who is recorded as the creator).
@@ -178,9 +192,10 @@ export async function createSubject(binding, domains, cred, input) {
 // contributors, nonce}, exactly; parent is the version the request builds on. Refusals before any store call as for
 // createSubject. Then the runner's refusals, then, in order: project_not_found; not_permitted (the author menu; also on
 // a replay); subject_not_found (unknown, or of another project); version_not_found (parent unknown, or of another
-// subject); state_changed (parent is no longer the head); contributor_ineligible; no_change (same digest, creator and
-// attributed contributors as the parent); id_collision. External on success: {ok, replay, kind, project_id,
-// subject_id, version_id, digest}.
+// subject); state_changed (parent is no longer the head); rejection_final (the domain denies a successor of a rejected
+// version, and parent was rejected); contributor_ineligible; no_change (same digest, creator and attributed
+// contributors as the parent); id_collision. A successor the guard failed to refuse under 'deny' aborts before commit:
+// outcome_unknown, nothing written. External on success: {ok, replay, kind, project_id, subject_id, version_id, digest}.
 export async function createVersion(binding, domains, cred, input) {
   const [stop, domain, content, list] = await begun(domains, input, FIELDS.version,
     (i) => isId('o', i.subject_id) && isId('v', i.parent));
@@ -201,17 +216,18 @@ export async function createVersion(binding, domains, cred, input) {
       { error: 'version_not_found', sql: 'q.id IS NOT NULL' },
       { error: 'state_changed', sql: 'NOT EXISTS (SELECT 1 FROM coord_versions WHERE subject_id = @subject_id '
         + 'AND n > q.n)' },
-      ELIGIBLE,
+      ...(domain.after_rejection === 'allow' ? [] : [FINAL]), ELIGIBLE,
       { error: 'no_change', sql: 'NOT (q.digest = @digest AND q.created_by = @actor_rid AND q.contributors = @count '
         + 'AND NOT EXISTS (SELECT 1 FROM json_each(@contributors) AS j WHERE NOT EXISTS (SELECT 1 '
         + 'FROM coord_version_contributors AS c WHERE c.version_id = q.id AND c.rid = j.value '
         + "AND c.source = 'attributed')))" },
       { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_versions WHERE id = @version_id)' }],
     effects: [version('(SELECT n + 1 FROM coord_versions WHERE id = @parent)', '@parent'), CONTENT, contributors(list)],
-    // Before commit: this event's version follows the parent directly (also as above).
+    // Before commit: this event's version follows the parent directly (also as above), and under 'deny' its parent was
+    // not rejected.
     post: ['EXISTS (SELECT 1 FROM coord_versions AS v JOIN coord_versions AS q ON q.id = v.parent '
       + 'WHERE v.id = @version_id AND v.parent = @parent AND q.subject_id = @subject_id AND v.n = q.n + 1)',
-    ...written(content.pieces.length)],
+    ...written(content.pieces.length), ...(domain.after_rejection === 'allow' ? [] : [FINAL_HELD])],
   });
   return done(result);
 }

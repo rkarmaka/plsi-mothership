@@ -41,16 +41,16 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-revoke.js` | an identity's permanent revocation of itself (COORD §9.1); no route uses it yet |
 | `coord-rotate.js` | an identity's rotation of its own credential and the commit-reveal recovery of a lost rotation answer (COORD §9.1, §9.4); no route uses it yet |
 | `coord-fields.js` | the strict request-field check every operation since 008D.2 makes first (COORD §10.1); no route uses it yet |
-| `coord-domains.js` | the static domain registration (008E.1a skeleton; 008E.2 author, attribution and artifacts choices; 008E.3 reviews, conflicts, consent and agreements choices): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
+| `coord-domains.js` | the static domain registration (008E.1a skeleton; 008E.2 author, attribution and artifacts choices; 008E.3 reviews, conflicts, consent and agreements choices; 008E.4 successor policy, requirements and decision records): `defineDomain`, `registry`, `domainFor` and the kernel SQL of a domain's fixed menus; no domain is registered and no route uses it yet |
 | `coord-projects.js` | project creation in an initialized kind, owner-led or communal as the kind's domain chooses, within a per-creator quota (008E.1a); no route uses it yet |
 | `coord-membership.js` | membership offers bound to one identity, their cancellation and acceptance, leaving and removal (008E.1a); no route uses it yet |
 | `coord-project-roles.js` | project-scoped steward and reviewer roles (008E.1b): project role-code issuance, cancellation and redemption by a kind steward and the bound identity, revocation and renunciation of an exact project grant; no route uses it yet |
 | `coord-content.js` | a scientific version's content (008E.2): the strict canon-v1 read, the 16 KiB UTF-8 limit, the declared artifact references and the relay's `sha256:` digest; the only module that imports `canon.js`; no route uses it yet |
-| `coord-subjects.js` | scientific subjects and immutable versions with their content and contributors (008E.2): `createSubject`, `createVersion`; no route uses it yet |
-| `coord-eligibility.js` | the SQL conditions of scientific eligibility (008E.3): the kernel's exclusions and a domain's conflicts, review requalification, the consents a decision counts, the moderation and consent revisions; no route uses it yet |
+| `coord-subjects.js` | scientific subjects and immutable versions with their content and contributors (008E.2), and the domain's policy for successors after a rejection, in the guard and before commit (008E.4): `createSubject`, `createVersion`; no route uses it yet |
+| `coord-eligibility.js` | the SQL conditions of scientific eligibility (008E.3): the kernel's exclusions and a domain's conflicts, review requalification, the consents a decision counts, the moderation and consent revisions; and the kernel's conditions for the requirements a domain may add to a decision, as guard checks and as independent post-conditions (008E.4, `decisionRequirements`, `requirementsHeld`); no route uses it yet |
 | `coord-reviews.js` | independent reviews of an exact version (008E.3): `reviewVersion`, `supersedeReview`, `withdrawReview`; no route uses it yet |
 | `coord-consent.js` | exact-version scientific consent (008E.3): `grantConsent`, `withdrawConsent`; no route uses it yet |
-| `coord-decisions.js` | the one final scientific adjudication of an exact version (008E.3): `decideVersion`; no route uses it yet |
+| `coord-decisions.js` | the one final scientific adjudication of an exact version (008E.3), with the domain's requirements (in the guard and before commit) and its records of the decision in the same batch (008E.4): `decideVersion`; no route uses it yet |
 
 ## Parking and forwarding
 
@@ -2072,6 +2072,291 @@ For 008F:
 - the review of consent withdrawal during a restriction or suspension, before production publication;
 - publication and external withdrawal lifecycle, retraction and their external effects, through an outbox written in the
   decision's batch (two statements reserved), its authorized execution and reconciliation.
+
+## Static domain integration (008E.4)
+
+The trusted static interface through which a registered domain adds requirements and records to the shared kernel, and
+chooses what may follow a rejection. Approved at the final review (2026-12-16), with its pre-commit integrity checks.
+Narrow changes to `coord-domains.js` (three required choices), `coord-eligibility.js` (the kernel's conditions for the
+requirements, in the guard and as post-conditions), `coord-decisions.js` (requirements and records in the decision's
+batch) and `coord-subjects.js` (the successor policy, in the guard and as a post-condition). No migration: the schema stays at version 8, and
+domain record tables exist only as test fixtures. No route, endpoint, binding, secret value, dependency, WIRE change or
+production domain. No outbox, external effect, publication, retraction, artifact fetch, Drive access, task, claim, lease,
+quota or leaderboard.
+
+**The interface.** A domain is still declarative data, defined once with `defineDomain()` in reviewed code and collected
+into a branded `registry()` that the trusted caller passes to an operation. No request names, supplies or selects a
+domain. There is no client registration, plugin loading, callback, client or domain SQL, workflow engine or domain
+administrator. No domain module, handler or binding exists. 008E.4 adds three required fields, each stated explicitly in
+every definition:
+- `after_rejection`: `'allow'` (an author may create the successor of a rejected head) or `'deny'` (no successor of a
+  rejected version).
+- `requires`: further requirements, a possibly empty list from a fixed kernel list. Each entry belongs to one
+  operation, and the kernel owns its condition and its refusal (`coord-eligibility.js`). Both 008E.4 entries belong to
+  the decision:
+  - `assigned_decider`: the decider acts under a steward grant of the project itself, never a kind-wide one. The refusal
+    is `decider_unassigned`, on every outcome.
+  - `participating_creator`: an acceptance only while the version's creator is the project's owner or a live member of
+    it. The refusal is `creator_departed`; revise and reject are not affected.
+- `records`: the domain's own records of a decision, 0 to 2 entries, each exactly `{table, on, record}`:
+  - `table` is 1 to 16 of `[a-z0-9]` starting with a letter, and the kernel writes `dom_<kind>_<table>`;
+  - `on` is the outcomes it records (`accept`, `revise`, `reject`; at least one);
+  - `record` is the further fields it keeps (`subject_id`, `digest`, `outcome`; possibly none). Tables are distinct.
+
+Anything else is refused at definition (`TypeError`): another field, an unknown entry, SQL, a function, an accessor, a
+third record, a table name with an underscore. The 008E.1a to 008E.3 menus and choices are unchanged.
+
+**Shared invariants no domain changes.** The runner's checks (exact schema, registered kind, current credential, active
+and unrestricted identity, request key and fingerprint), kind and project scope, ownership and membership, scientific
+authority through the exact grant, immutable versions with their content and contributors, the kernel's independence
+exclusions, quorum by distinct identities, exact-version reviews and consent, the exact evidence sets and moderation
+revision, the artifact restriction, one decision per version, exact-record targeting, the counted effects with their
+post-conditions, and the one event per change. A domain can only add a refusal or a record.
+
+**Requirements.** The decision checks them inside its own guard, after every kernel check, in the kernel's fixed order
+whatever order the domain listed. Each reads the transaction's own rows (the project `p`, the version `v`, the authority
+row `a` of the grant named), never an earlier read. They are bounded reads with no write and no external call. A
+requirement only refuses: a kernel refusal is reported first, and an operation the kernel refuses is never admitted.
+Requirements are never replay checks: a committed decision is acknowledged under the kernel's current-authority replay
+check alone. An entry with no kernel condition fails closed (`TypeError`). No other operation takes a requirement yet.
+
+**Pre-commit integrity of the requirements.** Each requirement is written a second time, independently, as a
+post-condition of the decision as stored (`requirementsHeld`, `coord-eligibility.js`). It reads this attempt's decision
+row `d`, its version `dv` and its project `dp`; it never reads the guard's joined rows or reuses its text:
+- `assigned_decider`: `d`'s grant is a project grant (a row of `coord_project_roles`). Grant ids are unique across
+  kind and project grants (migration 0006), and migration 0008 already makes the recorded grant the decider's effective
+  steward grant over the version's project.
+- `participating_creator`: `d.outcome` is not `accept`, or `dv`'s creator is `dp`'s owner or a live member of `dp`.
+
+They join the decision's one post-condition statement, which the runner evaluates only when the guard applied. So:
+- a guard refusal stays a refusal with its own code, and evaluates no post-condition;
+- a replay never re-evaluates a consumed requirement and writes nothing;
+- a guard that omits a requirement (a defect) admits the request, and the post-condition then aborts the whole batch
+  before commit: `outcome_unknown`, every table as it was (DB7).
+
+An eligible decision commits as before, under a defective guard too.
+
+**Records.**
+- *The statement.* Each record the domain keeps of the requested outcome is one more effect of the decision's protected
+  change, after the decision row. It is the kernel's own `INSERT INTO dom_<kind>_<table> (decide_event, decision_id,
+  project_id, version_id[, fields]) SELECT … FROM coord_decisions AS d, <this attempt's event> AND d.decide_event =
+  ev.id`.
+- *What it holds.* Every row holds the event and the decision (provenance) and the project and the version (scope).
+  Each field the domain chose is written by the kernel's expression from the decision row; the domain gives none.
+- *Before commit.* The row's count is asserted (exactly 1). The post-conditions then require exactly one row in that
+  table for this event or decision, holding the decision's id, project, version and each chosen field as the request
+  and the version give it. Any failure aborts the decision with its evidence and every record.
+- *Replays.* A replay writes nothing, whatever the registry then says.
+- *Ownership.* `table` has no underscore, so `dom_<kind>_<table>` has one reading: it names this kind's table, never
+  another kind's and never a kernel table (`coord_*`).
+- *Updates.* No update or deletion is offered: records only append.
+
+**Successors after a rejection.** Under `'deny'`, a version whose exact parent has a `reject` decision is refused
+`rejection_final`. The check runs inside the transaction, after the head check (a stale request stays `state_changed`),
+and is never a replay check: a committed successor is acknowledged from its event, not judged again as a new request.
+Only the parent counts: an earlier rejected version (possible only after a policy change) does not stop a successor of
+the undecided head. The policy is also written a second time as a post-condition of the stored version: under `'deny'`,
+the new version's own stored parent has no `reject` decision. A guard that omits the check aborts the batch before
+commit (`outcome_unknown`, nothing written; DB7). Under `'allow'` there is no such post-condition. A rejected version and its decision never change, and a successor never erases the rejection. A
+parent accepted or sent back for revision takes its successor as before, under either policy. There is no reopening,
+reversal or decision editing. Under either policy an author may still submit the same content as a new subject; the
+policy governs lineage only.
+
+**Statements.** Within the 16 (D11) statements:
+
+| Operation | Statements |
+|---|---|
+| decide, no record for the outcome | 7 (unchanged) |
+| decide, one record | 9 |
+| decide, two records (the maximum) | 11, leaving 5 for 008F's two outbox inserts and their assertions |
+| version_create | 9 (unchanged, under either policy) |
+| every other operation | unchanged |
+
+The integrity checks add no statement. Requirements and the successor policy each join the guard, and again the one
+post-condition statement the operation already had; the record post-conditions join that statement too. The 16 were not
+raised.
+
+**Trust boundaries.**
+- *Confinement by construction and review, not a sandbox.* A domain gives data, and only the kernel turns it into SQL.
+  The domain gets no binding, no statement, no callback and no transaction of its own.
+- *What the kernel cannot see.* A domain's record table is created by the domain's own reviewed migration, and the
+  kernel cannot see what that table's own schema does (triggers, defaults). A trigger that changes, adds or removes a
+  record row is caught by the post-conditions (DB4). A trigger writing a kernel table meets the kernel's own rules,
+  which refuse what they cover (DB4). A trigger writing another domain's table would not be seen. Domain migrations
+  are therefore trusted code, reviewed like this module. Each production domain migration must be reviewed explicitly
+  for:
+  - append-only record semantics;
+  - exact domain ownership (its own `dom_<kind>_` tables only);
+  - exact project, version and decision scope;
+  - no cross-domain write;
+  - no unauthorized write to a shared kernel table;
+  - no unexpected trigger side effect;
+  - the provenance and uniqueness constraints its records need.
+
+  A trusted domain migration must not add a trigger that bypasses these boundaries. No generic SQL sandbox is provided.
+- *Independent pre-commit checks, not a database rule.* Domain policy has no rule in the database, as for every domain
+  choice since 008E.1a; the database enforces the kernel's minimum. Each domain requirement and the `'deny'` policy are
+  enforced twice inside the transaction: by the guard, and by an independently written post-condition of what was
+  stored. Either one alone refuses, and an omitted guard check aborts before commit (DB7).
+- *What rests on the trusted operation.* Omitting a condition from both the guard and the post-condition (DB7, the
+  paired omission), or defining the domain without it, commits the change. The runner's diagnosis may report that as
+  `coord_inconsistent` after the fact; that undoes nothing and is not a protection. The checks protect against a
+  defective or omitted check in one place. They do not protect against malicious repository code, which could omit
+  both.
+- *A missing domain table.* A domain whose record table is missing, or lacks a recorded field, aborts every decision of
+  that outcome as `outcome_unknown`: fail closed, nothing committed (DB3). The table's migration must therefore precede
+  the domain's registration.
+
+**Kept from 008E.3, unchanged.** Migration 0008 is not reopened. Kept as they were:
+- the 25-current-review cap;
+- the exact review and consent evidence sets;
+- current-state eligibility restoration;
+- permanent invalidation when an exact authorizing grant ends;
+- negative reviews without veto;
+- frozen review chains;
+- historical adjudication after a consent withdrawal;
+- the external-artifact restriction.
+
+The same-second ordering limitation of uncounted consent withdrawals is recorded as deferred audit hardening; no global
+event sequence or eligibility revision was added.
+
+**Decisions** (taken in this task; approved at the final review, 2026-12-16, with the pre-commit correction below).
+- Requirements are a fixed kernel list chosen by name, not domain SQL (the task's preference for kernel-owned choices).
+  Phase A's sketch allowed predicates checked against an allow-list.
+- Records are kernel-built single-row INSERTs into `dom_<kind>_<table>` with a fixed field list, at most two, append
+  only. No UPDATE or DELETE, no domain-chosen column expression, no constant.
+- The two requirement entries and their refusal codes: `assigned_decider` (`decider_unassigned`, every outcome) and
+  `participating_creator` (`creator_departed`, acceptance only; the owner or a live member of this project).
+- `after_rejection` checks the exact parent only, and with the refusal `rejection_final`. Anything but `'allow'` is
+  treated as deny.
+- The record post-conditions count rows of this event or this decision, and compare values with the request and the
+  version, not with the inserted row.
+- (Final review correction.) Each requirement and the `'deny'` policy are also post-conditions, written independently
+  over the stored rows and joined to the existing post-condition statement. A failing one answers `outcome_unknown`,
+  the runner's answer for every failed pre-commit assertion, so that answer applies only to a defective guard.
+  `assigned_decider`'s post-condition checks only that the grant is a project grant; migrations 0006 and 0008 supply
+  the rest.
+
+**Synthetic domains** (`test/coord-synthetic.js`; registered and initialized only in `world({ domains: true })`, with
+their record tables as test fixtures):
+
+| | `syn_lab` (owner-led collaboration) | `syn_collective` (communal) |
+|---|---|---|
+| Ownership, who creates | the creator owns; any identity creates | no owner; kind stewards create |
+| Membership | the owner offers and removes | kind stewards offer and remove |
+| Authors, attribution | owner and members; participants | members; participants |
+| Reviews, conflicts | 1; live and former members | 2; none |
+| Consent | owner and contributors (`syn_lab/1`) | contributors (`syn_collective/1`) |
+| After a rejection | deny | allow |
+| Requirement | `assigned_decider` | `participating_creator` |
+| Records | `accepted` (on accept: subject, digest), `outcomes` (every outcome: outcome) | `ledger` (every outcome: subject, outcome) |
+
+The four earlier synthetic domains declare `after_rejection: 'allow'`, `requires: []` and `records: []`, so their
+behaviour is unchanged.
+
+**Evidence.** node:sqlite and Node's WebCrypto, one call at a time.
+- `test/coord-domains.test.js` DM8 and DM9: the definitions, and the kernel's requirement conditions (in the guard
+  and as post-conditions, in the kernel's order, never the guard's text).
+- `test/coord-domain-integration.test.js` DI1–DI5:
+  - DI1 and DI2: both lifecycles end to end through the operation libraries (enrollment, roles, project, membership,
+    subject, successor, review, consent, a requirement refusal, the decision with its records, consent withdrawal
+    after the decision, history kept);
+  - DI3: successors after a rejection under each policy, with lost responses, replays and a later registry;
+  - DI4: one shared infrastructure, and the statements of each decision and of a successor under `'deny'`;
+  - DI5: requirements inside the transaction, after construction, never admitting, never replayed.
+- `test/coord-domain-bypass.test.js` DB1–DB9:
+  - DB1 and DB2: every shared protection, through the integration;
+  - DB3: defective record statements;
+  - DB4: domain-table triggers against the post-conditions;
+  - DB5: a failure at each of the 11 statements;
+  - DB6: a lost response and replays under other registries;
+  - DB7: for `assigned_decider`, `participating_creator` and `'deny'`, each four ways:
+    - as built, refused with its own code;
+    - the guard's check omitted: aborted before commit, every table as it was;
+    - the post-condition omitted: still refused by the guard;
+    - both omitted: commits, and the runner reports it only afterwards (the trust boundary).
+
+    Then the eligible request commits under the defective guard, and a committed replay after the creator leaves again
+    re-evaluates nothing and writes nothing. Also the database's own rule when the kernel's independence check is
+    omitted;
+  - DB8: the sources;
+  - DB9: a safety probe that asserts only that a forbidden decision or successor never commits, whatever the answer
+    (the mutation runner's TRUSTED-ONLY class reads it).
+
+Labelled states written outside the operations:
+- record statements rewritten to drop, duplicate, mis-scope or retarget a record, each keeping every placeholder bound
+  (DB3);
+- raw triggers on fixture record tables, each dropped after its case (DB4);
+- a fixture record table dropped or re-created without a field, then restored (DB3);
+- guards with a check removed by structure (`withoutCheck`), and post-condition statements with a condition removed by
+  structure (`withoutPost`) (DB7);
+- other registries for a synthetic kind, standing for a later deployment (DI3, DI5, DB2, DB6).
+
+Changes to the existing suites, all mechanical:
+- the synthetic domains, PR10's extra domain and DM1's definitions declare the three new fields;
+- DM1's `valid()` and `menus()` helpers carry them.
+
+No assertion was removed or weakened. `world()` without options is unchanged.
+
+**Mutation** (final review; scratch runner `run-h.mjs`: the 008E.3 engine with the LOAD-KILLED class, and one more
+class, TRUSTED-ONLY). TRUSTED-ONLY marks a mutant some test detects but under which the DB9 safety probe fails with its
+own message: a forbidden decision or successor *commits*, and nothing in the transaction stops it. It is never counted
+as killed, nor is a commit the runner reports only afterwards as `coord_inconsistent`. The run covered 96 mutants on the
+final tree, plus 8 calibration mutants, all classified as expected (8/8):
+- 82 killed by behavioural tests;
+- 5 TRUSTED-ONLY, each a condition removed from both the guard and its post-condition: the paired omissions PB1, PB2
+  and PB3, the requirement list emptied for both (RQ13), and a domain stored as `'allow'` whatever it declared (DV19);
+- 1 load-killed: DV3, where a valid synthetic definition is refused while the fixtures load;
+- 1 SQL-invalid: DD17, a record table named without its kind (no such table);
+- 7 genuine equivalent survivors:
+  - DD25 and DD26: equal columns of the decision row and the event;
+  - SU9 and SP4: the request's parent for the joined or stored one (equal by the kernel's checks);
+  - RH10: the request's outcome for the stored one (equal by the kernel's post-condition);
+  - RH12: any attempt of this request key (an earlier committed attempt makes the guard refuse);
+  - RH13: the event's project for the version's (equal by 0008);
+- no untested condition, source-text-only detection or execution failure.
+
+How the guards and post-conditions divide the work, mutated separately:
+- *Guard only.* Each requirement's or the policy's guard check made always true or removed (RQ1, RQ3, RQ5, RQ7 to RQ9,
+  DD1, SU1): killed by the refusal tests, which now see `outcome_unknown`; the safety probe holds, so nothing commits.
+- *Post-condition only* (RH1, RH2, RH6 to RH8, RH11, RH14, RH15, SP1 to SP3, SP7): killed by DB7's rollback
+  assertion (outcome_unknown with every table unchanged under an omitted guard check).
+- *Both:* TRUSTED-ONLY, as above. That guarantee rests on the trusted operation code.
+
+DM9 no longer pins the post-conditions' SQL text, so each of their mutants is judged by behaviour. Of the earlier
+history:
+- *Before the first 008E.4 run.* Writing the mutants exposed conditions no test exercised: an owner who creates under
+  `participating_creator`, a live membership of another project, and the successor policy reading the parent only
+  and coming after the head check. Tests for them were added first.
+- *The first 008E.4 run.* DB3 detected DD25 and DD26 only through its rewrite anchors, which matched expression text.
+  DB3 now rewrites by the statement's structure (the n-th SELECT item).
+- *This run.* The world of each DB7 case first commits an eligible decision or version, so a post-condition about
+  anything but this attempt's own row would hold (RH11, SP3 killed).
+
+The suite also passes (519) with every trigger re-created in reverse order (a scratch experiment).
+
+Required before any endpoint uses a domain (the earlier lists still apply):
+- each production domain's own review: Gazette and Geroprotectors choices, agreement wording, conflict details,
+  historical contributor independence, the Geroprotectors acceptance budget (D-E16);
+- record tables created by a reviewed migration (the review list under *Trust boundaries*), with their own append-only
+  rules, before the domain is registered;
+- authorized reads of domain records;
+- P1–P3 for the record statements (`changes()` of `INSERT … SELECT` over a comma join, correlated subqueries in the
+  values, the post-conditions, including the requirement and successor post-conditions);
+- P5.
+
+For 008F:
+- authorized creation of external effects, and an outbox row inserted atomically in the decision's batch (5 statements
+  free at the maximum of two records);
+- an executor authority independent of scientific authority, with idempotent execution, attempt fencing and
+  reconciliation;
+- trusted locator handling, artifact verification and immutable snapshots;
+- current publication eligibility from a historical acceptance and current consent, and publication withdrawal;
+- consent withdrawal during a restriction or suspension, and replacement consent after a historical acceptance.
+
+No generic external workflow engine: scientific adjudication stays separate from external execution, and a decision
+remains a record of intent. 008E.4 creates nothing 008F has to undo: a record is internal state of a domain, never an external effect, and no
+domain may declare one.
 
 ## Limits
 

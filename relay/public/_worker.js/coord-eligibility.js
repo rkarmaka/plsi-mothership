@@ -1,8 +1,10 @@
-// Scientific eligibility (contracts/COORD.md §4.8, §10.1; 008E.3; 008E Phase A D-E10 to D-E12): the SQL conditions that
-// decide, inside a protected change's own transaction, who may review, consent and decide, and which reviews and
-// consents a decision counts. Shared by coord-reviews.js, coord-consent.js and coord-decisions.js; no route uses it.
+// Scientific eligibility (contracts/COORD.md §4.8, §4.9, §10.1; 008E.3, 008E.4; 008E Phase A D-E10 to D-E13): the SQL
+// conditions that decide, inside a protected change's own transaction, who may review, consent and decide, which
+// reviews and consents a decision counts, and what a domain further requires of a decision. Shared by coord-reviews.js,
+// coord-consent.js and coord-decisions.js; no route uses it.
 // Each condition reads the joined project p and version v of the operation (a version of a subject of p) and bound
-// names; each yields 0 or 1, never NULL. Nothing read before the batch decides anything.
+// names, except a requirement's post-condition, which reads the stored decision; each yields 0 or 1, never NULL.
+// Nothing read before the batch decides anything.
 // Kernel exclusions (every kind, whatever the domain chose; also enforced by migration 0008's rules): the project's
 // owner and every contributor, creator or attributed, of any version of the subject (decided 2026-12-16) never review
 // or decide it. A domain adds exclusions only, from its `conflicts` list (coord-domains.js): live members and former
@@ -84,3 +86,44 @@ export const moderationRevision = (version) => '((SELECT count(*) FROM coord_rev
   + `WHERE version_id = ${expr(version)}))`;
 export const consentRevision = (version, rid) => '(SELECT count(*) + count(withdrawn_at) FROM coord_consents '
   + `WHERE version_id = ${expr(version)} AND rid = ${expr(rid)})`;
+
+// (008E.4) What a domain may further require of a decision (coord-domains.js `requires`): the kernel's condition and
+// refusal for each entry, never the domain's, written twice. `check` joins the decision's guard after every kernel check,
+// so a requirement only refuses; it reads the decision's project p, version v and the authority row a of the grant the
+// decider names (coord-decisions.js), now. `held` states the same requirement again, independently, of what the decision
+// stored: this attempt's decision row d, its version dv and project dp. The decision's post-conditions require it before
+// commit, so a guard that omits the check aborts the batch instead of committing.
+//   assigned_decider       the decider acts under a steward grant of the project itself, never a kind-wide one. held:
+//                          d's grant is a project grant (grant ids are unique across kind and project grants, 0006; 0008
+//                          makes it the decider's effective steward grant over the version's project)
+//   participating_creator  an acceptance only while the version's creator is the project's owner or a live member
+const AT_DECISION = Object.freeze({
+  assigned_decider: Object.freeze({
+    check: Object.freeze({ error: 'decider_unassigned', sql: "a.source IS 'project'" }),
+    held: 'EXISTS (SELECT 1 FROM coord_project_roles AS dg WHERE dg.id = d.grant_id)' }),
+  participating_creator: Object.freeze({
+    check: Object.freeze({ error: 'creator_departed', sql: "(@outcome <> 'accept' "
+      + 'OR p.owner IS v.created_by OR EXISTS (SELECT 1 FROM coord_memberships AS cm WHERE cm.project_id = p.id '
+      + 'AND cm.rid = v.created_by AND cm.ended_at IS NULL))' }),
+    held: "(d.outcome <> 'accept' OR dp.owner IS dv.created_by OR EXISTS (SELECT 1 FROM coord_memberships AS dm "
+      + 'WHERE dm.project_id = dp.id AND dm.rid = dv.created_by AND dm.ended_at IS NULL))' }),
+});
+
+// The domain's requirements, in this fixed order, whatever order the domain listed them in. A TypeError for a
+// requirement with no condition here, so an unknown one never goes unchecked.
+function applicable(domain) {
+  if (!domain.requires.every((r) => Object.hasOwn(AT_DECISION, r))) throw new TypeError('an unknown requirement');
+  return Object.keys(AT_DECISION).filter((r) => domain.requires.includes(r)).map((r) => AT_DECISION[r]);
+}
+
+// The domain's requirements of a decision as guard checks.
+export const decisionRequirements = (domain) => applicable(domain).map((r) => r.check);
+
+// This attempt's decision row d, with its version dv, subject ds and project dp, as stored.
+const DECIDED = 'SELECT 1 FROM coord_decisions AS d JOIN coord_events AS ev ON ev.id = d.decide_event '
+  + 'JOIN coord_versions AS dv ON dv.id = d.version_id JOIN coord_subjects AS ds ON ds.id = dv.subject_id '
+  + 'JOIN coord_projects AS dp ON dp.id = ds.project_id WHERE ev.key = @key AND ev.attempt = @attempt';
+
+// The same requirements as post-conditions: each holds of this attempt's decision as stored. The runner evaluates them
+// only when the guard applied (coord-op.js), so a refusal or a replay never evaluates them.
+export const requirementsHeld = (domain) => applicable(domain).map((r) => `EXISTS (${DECIDED} AND ${r.held})`);

@@ -612,7 +612,7 @@ test('PR10 membership and ownership confer no project role and a project role ne
   states.initKind(d1, 'syn_commons', A);
   const COMMONS = defineDomain({ kind: 'syn_commons', ownership: 'communal', create: ['any'], offer: ['kind_steward'],
     remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none', reviews: 1, conflicts: [],
-    consent: [], agreements: [] });
+    consent: [], agreements: [], after_rejection: 'allow', requires: [], records: [] });
   const reg = registry(OWNED, OPEN, SHARED, COMMONS);
   const q = (await applied(createProject(d1, reg, await cred(G), { kind: 'syn_commons', nonce: nonce() }))).project_id;
   assert.deepEqual(get(d1, 'SELECT owner, created_by FROM coord_projects WHERE id = ?1', q), { owner: null, created_by: G });

@@ -1,16 +1,19 @@
 // Synthetic domains, a test world and a forced random draw for the 008E tests only (coord-domains, coord-projects,
 // coord-membership; 008E.1b: coord-project-roles, coord-project-rules, with the project-role operations below; 008E.2:
 // coord-content, coord-subjects, coord-subject-rules, with the subject and version operations below; 008E.3:
-// coord-reviews, coord-consent, coord-decisions, coord-science-rules, with the operations below). No production
-// kind is registered anywhere: these kinds exist only in the node:sqlite fake (d1.js), inserted into coord_kinds by the
-// test schema, as the earlier suites insert kind_a to kind_c. Secrets, ids, handles and scientific content are
-// synthetic. Evidence: node:sqlite and Node's WebCrypto, one call at a time; competing requests are interleaved
-// sequentially, never concurrent.
+// coord-reviews, coord-consent, coord-decisions, coord-science-rules, with the operations below; 008E.4:
+// coord-domain-integration, coord-domain-bypass, with the two integration domains and their tables below). No
+// production kind is registered anywhere: these kinds exist only in the node:sqlite fake (d1.js), inserted into
+// coord_kinds by the test schema, as the earlier suites insert kind_a to kind_c. Secrets, ids, handles and scientific
+// content are synthetic. Evidence: node:sqlite and Node's WebCrypto, one call at a time; competing requests are
+// interleaved sequentially, never concurrent.
 //   syn_owned   owner-led: any identity creates; the owner offers; the owner or a kind steward removes
 //   syn_open    communal: kind stewards create, offer and remove; no owner
 //   syn_shared  owner-led: kind stewards create; the owner or a kind steward offers; only the owner removes
 //   syn_new     owner-led, registered but never initialized
 //   syn_bare    registered and initialized, with no domain definition
+//   syn_lab, syn_collective  (008E.4) the two contrasting integration domains, registered and initialized only in
+//               world({ domains: true }), which also creates their test-only record tables
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { fakeD1 } from './d1.js';
@@ -50,21 +53,56 @@ export const UNKNOWN = refused('outcome_unknown');
 // the owner's and every contributor's consent.
 export const AGREEMENT = 'syn_publication/2';
 export const OLD_AGREEMENT = 'syn_publication/1';
+// 008E.4: these four keep the behaviour they had (a successor may follow a rejection; no further requirement; no
+// domain record), each stated explicitly.
+const PLAIN = Object.freeze({ after_rejection: 'allow', requires: [], records: [] });
 export const OWNED = defineDomain({ kind: 'syn_owned', ownership: 'owner_led', create: ['any'], offer: ['owner'],
   remove: ['owner', 'kind_steward'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'referenced',
-  reviews: 1, conflicts: ['members', 'former_members'], consent: ['owner'], agreements: [AGREEMENT, OLD_AGREEMENT] });
+  reviews: 1, conflicts: ['members', 'former_members'], consent: ['owner'], agreements: [AGREEMENT, OLD_AGREEMENT],
+  ...PLAIN });
 export const OPEN = defineDomain({ kind: 'syn_open', ownership: 'communal', create: ['kind_steward'],
   offer: ['kind_steward'], remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none',
-  reviews: 2, conflicts: [], consent: [], agreements: [] });
+  reviews: 2, conflicts: [], consent: [], agreements: [], ...PLAIN });
 export const SHARED = defineDomain({ kind: 'syn_shared', ownership: 'owner_led', create: ['kind_steward'],
   offer: ['owner', 'kind_steward'], remove: ['owner'], author: ['owner'], attribution: 'participants', artifacts: 'none',
-  reviews: 1, conflicts: ['members'], consent: ['owner', 'contributors'], agreements: ['syn_shared/1'] });
+  reviews: 1, conflicts: ['members'], consent: ['owner', 'contributors'], agreements: ['syn_shared/1'], ...PLAIN });
 const NEW = defineDomain({ kind: 'syn_new', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'],
   author: ['owner', 'member'], attribution: 'participants', artifacts: 'none', reviews: 1, conflicts: [],
-  consent: ['owner'], agreements: ['syn_new/1'] });
-export const DOMAINS = registry(OWNED, OPEN, SHARED, NEW);
+  consent: ['owner'], agreements: ['syn_new/1'], ...PLAIN });
+
+// 008E.4 integration domains, two contrasting uses of the one kernel (synthetic; no production workflow):
+//   syn_lab         owner-led collaboration: any identity creates and owns a project; the owner offers and removes;
+//                   the owner and members author, attributing participants; one independent review; live and former
+//                   members conflict; the owner's and every contributor's consent; no successor after a rejection;
+//                   a decision only by a steward of the project itself (assigned_decider); it records each acceptance
+//                   (subject and digest) and each outcome
+//   syn_collective  communal: kind stewards create, offer and remove; no owner; members author, attributing
+//                   participants; two independent reviews; members may review (no member conflict); the contributors'
+//                   consent; a successor may follow a rejection; an acceptance only while the version's creator still
+//                   participates (participating_creator); it keeps one ledger row (subject and outcome) per decision
+export const LAB = defineDomain({ kind: 'syn_lab', ownership: 'owner_led', create: ['any'], offer: ['owner'],
+  remove: ['owner'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'none', reviews: 1,
+  conflicts: ['members', 'former_members'], consent: ['owner', 'contributors'], agreements: ['syn_lab/1'],
+  after_rejection: 'deny', requires: ['assigned_decider'], records: [
+    { table: 'accepted', on: ['accept'], record: ['subject_id', 'digest'] },
+    { table: 'outcomes', on: ['accept', 'revise', 'reject'], record: ['outcome'] }] });
+export const COLLECTIVE = defineDomain({ kind: 'syn_collective', ownership: 'communal', create: ['kind_steward'],
+  offer: ['kind_steward'], remove: ['kind_steward'], author: ['member'], attribution: 'participants', artifacts: 'none',
+  reviews: 2, conflicts: [], consent: ['contributors'], agreements: ['syn_collective/1'], after_rejection: 'allow',
+  requires: ['participating_creator'],
+  records: [{ table: 'ledger', on: ['accept', 'revise', 'reject'], record: ['subject_id', 'outcome'] }] });
+// Their record tables: test fixtures only, as a domain's own reviewed migration would create them. Deliberately without
+// uniqueness, immutability or other rules of their own, so the kernel's assertions and post-conditions are what the
+// tests exercise.
+export const DOMAIN_TABLES = 'CREATE TABLE dom_syn_lab_accepted (decide_event TEXT NOT NULL, decision_id TEXT NOT NULL, '
+  + 'project_id TEXT NOT NULL, version_id TEXT NOT NULL, subject_id TEXT NOT NULL, digest TEXT NOT NULL); '
+  + 'CREATE TABLE dom_syn_lab_outcomes (decide_event TEXT NOT NULL, decision_id TEXT NOT NULL, project_id TEXT NOT NULL, '
+  + 'version_id TEXT NOT NULL, outcome TEXT NOT NULL); '
+  + 'CREATE TABLE dom_syn_collective_ledger (decide_event TEXT NOT NULL, decision_id TEXT NOT NULL, '
+  + 'project_id TEXT NOT NULL, version_id TEXT NOT NULL, subject_id TEXT NOT NULL, outcome TEXT NOT NULL);';
+export const DOMAINS = registry(OWNED, OPEN, SHARED, NEW, LAB, COLLECTIVE);
 export const K = Object.freeze({ owned: 'syn_owned', open: 'syn_open', shared: 'syn_shared', fresh: 'syn_new',
-  bare: 'syn_bare' });
+  bare: 'syn_bare', lab: 'syn_lab', collective: 'syn_collective' });
 
 // Identities: A steward of syn_owned, syn_shared and syn_bare; S steward of syn_open; the others start with no role.
 export const [A, S, B, C, D, E, F, G] = ['a', 's', 'b', 'c', 'd', 'e', 'f', 'g'].map(rid);
@@ -100,14 +138,16 @@ async function initialize(d1, kind, r) {
 }
 
 // Every synthetic kind registered; syn_owned, syn_shared and syn_bare initialized with A as first steward, syn_open
-// with S, all through the operations; syn_new left uninitialized.
-export async function world() {
+// with S, all through the operations; syn_new left uninitialized. With domains (008E.4), also syn_lab (A its first
+// steward) and syn_collective (S) and their record tables.
+export async function world({ domains = false } = {}) {
   const d1 = fakeD1({ schema: "INSERT INTO coord_kinds (kind) VALUES ('syn_owned'), ('syn_open'), ('syn_shared'), "
-    + "('syn_new'), ('syn_bare');" });
+    + `('syn_new'), ('syn_bare')${domains ? ", ('syn_lab'), ('syn_collective')" : ''};${domains ? DOMAIN_TABLES : ''}` });
   d1.control.now = T0;
   for (const [r, h] of HANDLES) states.addIdentity(d1, r, h);
   d1.grants = { owned: await initialize(d1, K.owned, A), shared: await initialize(d1, K.shared, A),
     bare: await initialize(d1, K.bare, A), open: await initialize(d1, K.open, S) };
+  if (domains) Object.assign(d1.grants, { lab: await initialize(d1, K.lab, A), collective: await initialize(d1, K.collective, S) });
   d1.control.calls = 0;
   return d1;
 }

@@ -1,12 +1,14 @@
-// The static domain registry (008E.1a skeleton, 008E.2 and 008E.3 scientific choices; coord-domains.js) over the node:sqlite D1
-// fake: what a definition may say (DM1, DM2), the registry and its lookup (DM3), the SQL the kernel builds from a menu (DM4), missing and unknown
-// domain configuration failing closed for every operation (DM5), bypass attempts by a trusted caller's other registry
-// or by a request (DM6), and the module's source (DM7). The kinds and domains are synthetic (coord-synthetic.js); no
-// production kind is registered. Evidence: node:sqlite, one call at a time.
+// The static domain registry (008E.1a skeleton, 008E.2 and 008E.3 scientific choices, 008E.4 integration; coord-domains.js) over the
+// node:sqlite D1 fake: what a definition may say (DM1, DM2), the registry and its lookup (DM3), the SQL the kernel builds from a menu (DM4),
+// missing and unknown domain configuration failing closed for every operation (DM5), bypass attempts by a trusted caller's other
+// registry or by a request (DM6), the module's source (DM7), the 008E.4 choices: the successor policy, requirements and records (DM8),
+// and the kernel's conditions for the requirements, in the guard and as post-conditions (DM9). The kinds and domains are synthetic (coord-synthetic.js); no production kind
+// is registered. Evidence: node:sqlite, one call at a time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { allowed, defineDomain, domainFor, registry } from '../public/_worker.js/coord-domains.js';
+import { decisionRequirements, requirementsHeld } from '../public/_worker.js/coord-eligibility.js';
 import { createProject } from '../public/_worker.js/coord-projects.js';
 import { acceptOffer, cancelOffer, leaveProject, offerMembership, removeMember }
   from '../public/_worker.js/coord-membership.js';
@@ -14,16 +16,17 @@ import { createSubject, createVersion } from '../public/_worker.js/coord-subject
 import { reviewVersion, supersedeReview, withdrawReview } from '../public/_worker.js/coord-reviews.js';
 import { grantConsent, withdrawConsent } from '../public/_worker.js/coord-consent.js';
 import { decideVersion } from '../public/_worker.js/coord-decisions.js';
-import { A, B, C, DOMAINS, K, OPEN, OWNED, S, SHARED, applied, count, cred, doc, get, nonce, refused, unchanged, world }
-  from './coord-synthetic.js';
+import { A, B, C, COLLECTIVE, DOMAINS, K, LAB, OPEN, OWNED, S, SHARED, applied, count, cred, doc, get, nonce, refused, unchanged,
+  world } from './coord-synthetic.js';
 
 const ID = (p) => `${p}_${'0'.repeat(32)}`;
 const DIGEST = `sha256:${'0'.repeat(64)}`;
 const valid = () => ({ kind: 'syn_x', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'],
   author: ['owner'], attribution: 'participants', artifacts: 'none', reviews: 1, conflicts: [], consent: ['owner'],
-  agreements: ['syn_x/1'] });
+  agreements: ['syn_x/1'], after_rejection: 'allow', requires: [], records: [] });
 const menus = (d) => ({ ...d, create: [...d.create], offer: [...d.offer], remove: [...d.remove], author: [...d.author],
-  conflicts: [...d.conflicts], consent: [...d.consent], agreements: [...d.agreements] });
+  conflicts: [...d.conflicts], consent: [...d.consent], agreements: [...d.agreements], requires: [...d.requires],
+  records: d.records.map((r) => ({ table: r.table, on: [...r.on], record: [...r.record] })) });
 
 test('DM1 a definition: exactly kind, ownership, four menus, two choices and the four 008E.3 choices; the result is frozen, branded and a copy', () => {
   const def = valid();
@@ -70,7 +73,7 @@ test('DM1 a definition: exactly kind, ownership, four menus, two choices and the
   }
   defineDomain({ kind: 'syn_y', ownership: 'communal', create: ['any'], offer: ['kind_steward'], remove: ['kind_steward'],
     author: ['member'], attribution: 'participants', artifacts: 'referenced', reviews: 2, conflicts: [], consent: [],
-    agreements: [] });
+    agreements: [], after_rejection: 'deny', requires: ['participating_creator'], records: [] });
 });
 
 test('DM2 a definition with SQL, guards, effects, code, another field or a malformed choice is refused at definition', () => {
@@ -226,7 +229,7 @@ test('DM6 neither another registry nor a request can change a kind\'s ownership 
   // guard holds, but 0005's one-policy rule aborts the batch before commit, so it reads as unknown and nothing changes.
   const flipped = registry(defineDomain({ kind: K.owned, ownership: 'communal', create: ['any'], offer: ['kind_steward'],
     remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none', reviews: 1, conflicts: [],
-    consent: [], agreements: [] }));
+    consent: [], agreements: [], after_rejection: 'allow', requires: [], records: [] }));
   await unchanged(d1, async () => createProject(d1, flipped, await cred(C), { kind: K.owned, nonce: nonce() }),
     refused('outcome_unknown'));
   // A request names no domain, owner, policy or menu: such a field makes the whole request bad_request, before any store
@@ -279,4 +282,123 @@ test('DM7 coord-domains.js: its imports, no SQL from outside, no code loading, n
   const eligibility = source('coord-eligibility.js').split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
   assert.doesNotMatch(eligibility, /coord-domains|defineDomain|registry\(/);
   for (const f of ['index.js', 'coord.js', 'coord-op.js', 'coord-store.js']) assert.doesNotMatch(source(f), /coord-domains/, f);
+});
+
+test('DM8 (008E.4) the successor policy, requirements and records: explicit, from fixed lists, frozen copies; a record table has one reading', () => {
+  const refusedDef = (def, why) => assert.throws(() => defineDomain(def), TypeError, why);
+  const rec = (table, on = ['accept'], record = []) => ({ table, on, record });
+  // Every allowed choice defines, and the result is a frozen copy the definition can no longer change.
+  for (const after_rejection of ['allow', 'deny']) {
+    for (const requires of [[], ['assigned_decider'], ['participating_creator'], ['participating_creator', 'assigned_decider']]) {
+      for (const records of [[], [rec('a')], [rec('log', ['accept', 'revise', 'reject'], ['subject_id', 'digest', 'outcome']),
+        rec('x1', ['reject'], ['outcome'])], [rec(`a${'0'.repeat(15)}`, ['revise', 'accept'], ['digest'])]]) {
+        defineDomain({ ...valid(), after_rejection, requires, records });
+      }
+    }
+  }
+  const def = { ...valid(), after_rejection: 'deny', requires: ['assigned_decider'], records: [rec('log', ['accept'], ['digest'])] };
+  const d = defineDomain(def);
+  assert.ok([d.requires, d.records, d.records[0], d.records[0].on, d.records[0].record].every(Object.isFrozen));
+  def.requires.push('participating_creator');
+  def.records[0].on.push('reject');
+  def.records[0].record.push('outcome');
+  def.records.push(rec('more'));
+  assert.deepEqual(menus(d), { ...menus(defineDomain(valid())), after_rejection: 'deny', requires: ['assigned_decider'],
+    records: [{ table: 'log', on: ['accept'], record: ['digest'] }] });
+  // A communal domain may require a participating creator (owner or live member: no owner to name).
+  defineDomain({ ...valid(), kind: 'syn_z', ownership: 'communal', offer: ['kind_steward'], remove: ['kind_steward'],
+    author: ['member'], consent: [], agreements: [], requires: ['participating_creator', 'assigned_decider'] });
+  // The integration domains as declared.
+  assert.deepEqual([LAB, COLLECTIVE].map((x) => [x.after_rejection, [...x.requires], menus(x).records]), [
+    ['deny', ['assigned_decider'], [{ table: 'accepted', on: ['accept'], record: ['subject_id', 'digest'] },
+      { table: 'outcomes', on: ['accept', 'revise', 'reject'], record: ['outcome'] }]],
+    ['allow', ['participating_creator'], [{ table: 'ledger', on: ['accept', 'revise', 'reject'], record: ['subject_id', 'outcome'] }]]]);
+  assert.deepEqual([OWNED, OPEN, SHARED].map((x) => [x.after_rejection, x.requires.length, x.records.length]),
+    [['allow', 0, 0], ['allow', 0, 0], ['allow', 0, 0]]);
+  // after_rejection: one of two words, never inferred.
+  for (const v of ['reopen', 'final', 'deny ', 'Allow', '', true, null, undefined, ['allow'], 0]) {
+    refusedDef({ ...valid(), after_rejection: v }, `after_rejection ${String(v)}`);
+  }
+  // requires: entries of the fixed kernel list only; never SQL, a code, a callback or a grant of authority.
+  for (const v of ['assigned_decider', ['assigned_decider', 'assigned_decider'], ['decider_assigned'], ['qualifying'], ['1'],
+    ["a.source IS 'project'"], ['veto'], ['owner'], ['kind_steward'], [null], [() => true], [{ error: 'x', sql: '1' }], null,
+    Object.assign(['assigned_decider'], { extra: 1 })]) {
+    refusedDef({ ...valid(), requires: v }, `requires ${JSON.stringify(v)}`);
+  }
+  // records: at most two entries, each exactly {table, on, record}, distinct tables.
+  const accessor = Object.defineProperty({ on: ['accept'], record: [] }, 'table', { enumerable: true, get: () => 'log' });
+  for (const [why, v] of [['not a list', rec('log')], ['three', [rec('a'), rec('b'), rec('c')]], ['the same table twice', [rec('a'), rec('a')]],
+    ['no list', null], ['an extra sql', [{ ...rec('log'), sql: 'INSERT INTO coord_decisions SELECT 1' }]], ['an extra rows', [{ ...rec('log'), rows: 2 }]],
+    ['an extra kind', [{ ...rec('log'), kind: 'syn_lab' }]], ['an extra columns', [{ ...rec('log'), columns: ['grant_id'] }]],
+    ['no on', [{ table: 'log', record: [] }]], ['no record', [{ table: 'log', on: ['accept'] }]], ['an accessor', [accessor]],
+    ['inherited', [Object.assign(Object.create({ table: 'log' }), { on: ['accept'], record: [] })]], ['a map', [new Map(Object.entries(rec('log')))]],
+    ['an array', [['log', ['accept'], []]]], ['a class instance', [Object.assign(new (class R {})(), rec('log'))]],
+    ['the same entry twice', (() => { const r = rec('log'); return [r, r]; })()]]) {
+    refusedDef({ ...valid(), records: v }, `records: ${why}`);
+  }
+  // A table is 1 to 16 of [a-z0-9] after a letter, never with an underscore: dom_<kind>_<table> then has one reading, so a
+  // domain can name neither another kind's table nor a kernel table. 'a_x' under kind 'syn' would read as table 'x' of kind 'syn_a'.
+  for (const table of ['a_x', 'coord_decisions', 'accepted_x', 'Accepted', '1x', 'a'.repeat(17), '', 'a-b', 'a b', 'dom_x', '_a',
+    'a.b', 'sqlite_master', 7, null, ['log']]) {
+    refusedDef({ ...valid(), kind: 'syn', records: [rec(table)] }, `table ${JSON.stringify(table)}`);
+  }
+  const names = new Map();
+  for (const kind of ['syn', 'syn_a', 'syn_', 'syn__a', 's', 'syn_a_x', 'coord']) {
+    for (const table of ['a', 'x', 'ax', 'a1', 'x1', 'coord', 'decisions']) {
+      const dd = defineDomain({ ...valid(), kind, records: [rec(table)] });
+      const name = `dom_${dd.kind}_${dd.records[0].table}`;
+      assert.ok(!names.has(name), `${name} has two readings`);
+      names.set(name, [kind, table]);
+      assert.ok(name.startsWith('dom_') && !/^(coord|sqlite)_/.test(name));
+    }
+  }
+  for (const [why, r] of [['no outcome', rec('log', [])], ['an unknown outcome', rec('log', ['publish'])], ['a repeated outcome',
+    rec('log', ['accept', 'accept'])], ['on not a list', rec('log', 'accept')], ['on null', rec('log', null)], ['the decider', rec('log',
+    ['accept'], ['decider'])], ['the grant', rec('log', ['accept'], ['grant_id'])], ['the content', rec('log', ['accept'], ['content'])],
+    ['provenance chosen by the domain', rec('log', ['accept'], ['decision_id'])], ['the event', rec('log', ['accept'], ['decide_event'])],
+    ['the scope chosen by the domain', rec('log', ['accept'], ['version_id'])], ['the project', rec('log', ['accept'], ['project_id'])],
+    ['a repeated field', rec('log', ['accept'], ['outcome', 'outcome'])], ['record not a list', rec('log', ['accept'], 'outcome')],
+    ['a field as SQL', rec('log', ['accept'], ['(SELECT 1)'])]]) {
+    refusedDef({ ...valid(), records: [r] }, `record: ${why}`);
+  }
+});
+
+test('DM9 (008E.4) a requirement is the kernel\'s condition and refusal, in the kernel\'s order, and its own post-condition; an unknown one is never left unchecked', () => {
+  const ASSIGNED = { error: 'decider_unassigned', sql: "a.source IS 'project'" };
+  const CREATOR = { error: 'creator_departed', sql: "(@outcome <> 'accept' OR p.owner IS v.created_by OR EXISTS (SELECT 1 "
+    + 'FROM coord_memberships AS cm WHERE cm.project_id = p.id AND cm.rid = v.created_by AND cm.ended_at IS NULL))' };
+  assert.deepEqual(decisionRequirements(OWNED), []);
+  assert.deepEqual(decisionRequirements(LAB), [ASSIGNED]);
+  assert.deepEqual(decisionRequirements(COLLECTIVE), [CREATOR]);
+  // The kernel's order, whatever the domain listed; each condition frozen, a read only.
+  for (const requires of [['assigned_decider', 'participating_creator'], ['participating_creator', 'assigned_decider']]) {
+    const both = decisionRequirements(defineDomain({ ...valid(), requires }));
+    assert.deepEqual(both, [ASSIGNED, CREATOR]);
+    assert.ok(both.every(Object.isFrozen));
+    for (const c of both) assert.doesNotMatch(c.sql, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|PRAGMA|ATTACH)\b|[;?]|--/i);
+  }
+  // Their refusals are their own: no kernel refusal code (each operation's documented list) is reused.
+  const kernel = ['not_steward', 'not_independent', 'project_not_found', 'version_not_found', 'already_decided', 'version_superseded',
+    'artifacts_unverified', 'state_changed', 'reviews_insufficient', 'consent_missing', 'id_collision', 'bad_request', 'kind_unsupported',
+    'reason_unsupported', 'not_permitted', 'rejection_final'];
+  for (const c of [ASSIGNED, CREATOR]) assert.ok(!kernel.includes(c.error), c.error);
+  // A requirement this module has no condition for fails closed (only a look-alike could carry one: defineDomain refuses it).
+  for (const requires of [['assigned_decider', 'veto'], ['qualifying'], ['__proto__'], ['toString']]) {
+    assert.throws(() => decisionRequirements({ requires }), TypeError, requires.join());
+    assert.throws(() => requirementsHeld({ requires }), TypeError, requires.join());
+  }
+  // Each is written a second time, as a post-condition (008E.4 final review): the same requirements, in the same order,
+  // never the guard's own text, a read only. What each requires of the stored decision is behaviour (coord-domain-bypass
+  // DB7, DB9; coord-domain-integration DI1 to DI5), not text.
+  assert.deepEqual(requirementsHeld(OWNED), []);
+  const [assigned, ...none] = requirementsHeld(LAB);
+  const [creator] = requirementsHeld(COLLECTIVE);
+  assert.deepEqual(none, []);
+  for (const requires of [['assigned_decider', 'participating_creator'], ['participating_creator', 'assigned_decider']]) {
+    assert.deepEqual(requirementsHeld(defineDomain({ ...valid(), requires })), [assigned, creator]);
+  }
+  for (const [held, check] of [[assigned, ASSIGNED], [creator, CREATOR]]) {
+    assert.ok(typeof held === 'string' && !held.includes(check.sql));
+    assert.doesNotMatch(held, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|PRAGMA|ATTACH)\b|[;?]|--/i);
+  }
 });

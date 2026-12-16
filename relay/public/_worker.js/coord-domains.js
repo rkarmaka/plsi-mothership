@@ -1,5 +1,5 @@
-// Static domain registration (contracts/COORD.md §1.1, §1.2, §4.1, §4.6, §4.8; D-E13; 008E.1a skeleton, 008E.2 and
-// 008E.3 scientific choices). No route uses it yet, and no production kind is registered.
+// Static domain registration (contracts/COORD.md §1.1, §1.2, §4.1, §4.6, §4.8, §4.9; D-E13; 008E.1a skeleton, 008E.2
+// and 008E.3 scientific choices, 008E.4 integration). No route uses it yet, and no production kind is registered.
 // A supported kind's domain is trusted code, reviewed in this repository, defined once with defineDomain() and
 // collected with others into a registry(). The trusted caller passes the registry to an operation (coord-projects.js,
 // coord-membership.js, coord-subjects.js, coord-reviews.js, coord-consent.js, coord-decisions.js). A request never
@@ -33,13 +33,31 @@
 //                32 of [a-z0-9_] starting with a letter; n 1 to 999999, no leading zero), 1 to 4 distinct entries when
 //                consent names anyone, none otherwise. Removing an entry is how a domain makes a wording change need
 //                new consent (D-E11); keeping it accepts the earlier wording
+//   after_rejection (008E.4) whether a version may follow a rejected one: 'allow' (an author may create the successor
+//                of a rejected head) or 'deny' (never a successor of a rejected version). The rejection never changes
+//   requires     (008E.4) further requirements of an operation, from a fixed kernel list, possibly empty. Each entry
+//                belongs to one operation, and the kernel owns its condition and its refusal (coord-eligibility.js):
+//                'assigned_decider' (a decision only under a steward grant of the project itself, never a kind-wide
+//                one) and 'participating_creator' (an acceptance only while the version's creator is the project's
+//                owner or a live member)
+//   records      (008E.4) the domain's own records of a decision: 0 to 2 entries, each exactly {table, on, record}:
+//                table 1 to 16 of [a-z0-9] starting with a letter (the kernel writes dom_<kind>_<table>), on the
+//                decision outcomes it records ('accept', 'revise', 'reject'; at least one), record the further fields
+//                it keeps ('subject_id', 'digest', 'outcome'; possibly none). Distinct tables
 // A communal domain has no owner, so its menus and its consent list never name 'owner'. Each menu is a non-empty list
 // of distinct entries.
 // Nothing else is accepted (exactly(): no SQL, guard, effect, callback, accessor or other field), so a definition can
 // neither add a check nor loosen one: every kernel check (schema, kind, credential, status, restriction, request key,
 // project scope, expected state, effect counts, post-conditions) runs whatever the domain chose. No menu entry is a
 // standing administrator: 'kind_steward' is the existing effective steward authority of the project's own kind, read
-// inside the transaction. Domain guards and transactional effects are later stages (008E.4).
+// inside the transaction.
+// 008E.4: a requirement only adds a check, after every kernel check, inside the same guard, so it refuses and never
+// admits. A record is one row that the kernel itself writes in the decision's batch (coord-decisions.js), from that
+// decision's event and record only, its count asserted and its values checked before commit. Its table name has
+// one reading: `table` holds no underscore, so dom_<kind>_<table> names this kind's table, never another kind's or a
+// kernel table. The kernel cannot see what else that table's own schema does: domain tables, like this module, are
+// trusted code reviewed in this repository (a migration creates them), not a sandbox. No domain is given the database,
+// a statement, a callback or a transaction of its own.
 import { exactly } from './coord-fields.js';
 import { holdsRole } from './coord-authority.js';
 
@@ -49,15 +67,24 @@ const MENUS = Object.freeze({ create: Object.freeze(['any', 'kind_steward']),
   offer: Object.freeze(['owner', 'kind_steward']), remove: Object.freeze(['owner', 'kind_steward']),
   author: Object.freeze(['owner', 'member']) });
 const CHOICES = Object.freeze({ attribution: Object.freeze(['participants', 'none']),
-  artifacts: Object.freeze(['referenced', 'none']) });
-// The 008E.3 lists, each possibly empty, and the bounds of the others.
+  artifacts: Object.freeze(['referenced', 'none']), after_rejection: Object.freeze(['allow', 'deny']) });
+// The 008E.3 and 008E.4 lists, each possibly empty, and the bounds of the others. A requirement is a name here; its
+// condition is the kernel's (coord-eligibility.js).
 const LISTS = Object.freeze({ conflicts: Object.freeze(['members', 'former_members']),
-  consent: Object.freeze(['owner', 'contributors']) });
+  consent: Object.freeze(['owner', 'contributors']),
+  requires: Object.freeze(['assigned_decider', 'participating_creator']) });
 const MAX_REVIEWS = 5;
 const MAX_AGREEMENTS = 4;
 const AGREEMENT = /^[a-z][a-z0-9_]{0,31}\/[1-9][0-9]{0,5}$/;
+// 008E.4 records: at most two, so a decision stays within 7 + 2 x 2 = 11 of the 16 statements (D11), leaving room for
+// two outbox inserts and their assertions (008F).
+const MAX_RECORDS = 2;
+const TABLE = /^[a-z][a-z0-9]{0,15}$/;
+const RECORD = Object.freeze(['table', 'on', 'record']);
+const OUTCOMES = Object.freeze(['accept', 'revise', 'reject']);
+const RECORDED = Object.freeze(['subject_id', 'digest', 'outcome']);
 const FIELDS = Object.freeze(['kind', 'ownership', 'create', 'offer', 'remove', 'author', 'attribution', 'artifacts',
-  'reviews', 'conflicts', 'consent', 'agreements']);
+  'reviews', 'conflicts', 'consent', 'agreements', 'after_rejection', 'requires', 'records']);
 
 // Each menu entry as one SQL condition: the bound caller (@actor_rid) and scope (@scope_kind), and for 'owner' and
 // 'member' the project joined as p. Each yields 0 or 1, never NULL, also when no project row was found.
@@ -90,9 +117,25 @@ function menu(list, allowed) {
   return Object.freeze([...list]);
 }
 
+// (008E.4) A domain's records of a decision: 0 to MAX_RECORDS entries, each exactly {table, on, record} (on not empty),
+// with distinct tables, as frozen copies. A TypeError for anything else.
+function records(x) {
+  const list = entries(x, (r) => exactly(r, RECORD), 'records: entries of exactly {table, on, record}');
+  if (list.length > MAX_RECORDS) throw new TypeError(`records: at most ${MAX_RECORDS}`);
+  const out = list.map((r) => {
+    if (typeof r.table !== 'string' || !TABLE.test(r.table)) throw new TypeError('records: a table of [a-z0-9]');
+    const on = entries(r.on, (e) => OUTCOMES.includes(e), 'records: on, distinct outcomes');
+    if (!on.length) throw new TypeError('records: on, at least one outcome');
+    return Object.freeze({ table: r.table, on,
+      record: entries(r.record, (e) => RECORDED.includes(e), `records: record, from ${RECORDED.join(', ')}`) });
+  });
+  if (new Set(out.map((r) => r.table)).size !== out.length) throw new TypeError('records: distinct tables');
+  return Object.freeze(out);
+}
+
 // A frozen, branded domain from its definition: exactly {kind, ownership, create, offer, remove, author, attribution,
-// artifacts, reviews, conflicts, consent, agreements}. A TypeError for anything else, at definition, so a malformed
-// domain never reaches an operation.
+// artifacts, reviews, conflicts, consent, agreements, after_rejection, requires, records}. A TypeError for anything
+// else, at definition, so a malformed domain never reaches an operation.
 export function defineDomain(def) {
   if (!exactly(def, FIELDS)) throw new TypeError(`a domain is exactly {${FIELDS.join(', ')}}`);
   const { kind, ownership } = def;
@@ -119,7 +162,7 @@ export function defineDomain(def) {
     throw new TypeError(`agreements: 1 to ${MAX_AGREEMENTS} when consent names anyone, none otherwise`);
   }
   const domain = Object.freeze({ kind, ownership, ...menus, attribution: def.attribution, artifacts: def.artifacts,
-    reviews: def.reviews, ...lists, agreements });
+    reviews: def.reviews, ...lists, agreements, after_rejection: def.after_rejection, records: records(def.records) });
   DOMAINS.add(domain);
   return domain;
 }

@@ -4,14 +4,14 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-16, 008E.3).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-16, 008E.4).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0008 (schema version 8): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration (§4.1, §4.7; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8) |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0008 (schema version 8): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration and integration (§4.1, §4.7, §4.9: a domain's menus and choices, its successor policy, its requirements of a decision and its records of a decision; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8) |
 | Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
 | Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision; subjects, version heads, versions with their content and contributors; reviews, consents and whether each still counts, the moderation and consent revisions, the qualifying evidence and decisions), and audit reads (O13) |
-| Not implemented: kernel and services | the rest of the shared scientific kernel (domain guards and transactional effects: 008E.4; §1.3, O15), artifact verification, current publication eligibility, publication, retraction and external withdrawal effects (008F), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
+| Not implemented: kernel and services | artifact verification, current publication eligibility, publication, retraction and external withdrawal effects (008F), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
 | Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item and gates P1, P2 and P5 (§15) are open; concurrency is shown only by sequential interleaving on node:sqlite |
 | Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
@@ -77,7 +77,8 @@ The contract excludes:
 ### 1.3 Needs its own focused review before it is built [OPEN]
 
 Two interfaces need their own review: the shared version, review and decision interfaces, and the shared transaction
-interface through which registered domain guards and effects join an authoritative transaction.
+interface through which registered domain guards and effects join an authoritative transaction. [008E] Both have had
+it and are local: versions (§4.7), reviews, consent and decisions (§4.8), and the static domain integration (§4.9).
 
 The Consolidation 06 kernel (`prototype/kernel/schema.sql`, `technical-design.md` §5–§6) is reference material, not
 normative. It couples versions and decisions to tasks (`submissions.task_id`, `versions.fence NOT NULL`, a decision
@@ -237,7 +238,9 @@ The rules:
   For adjudication it chooses how many distinct independent reviewers an acceptance needs (1 to 5), which members also
   conflict (live members, former members, both or neither), whose consent an acceptance needs (the owner, the version's
   contributors, both or nobody) and the agreement texts it accepts; the kernel's exclusions and minimum hold whatever it
-  chooses (§4.8).
+  chooses (§4.8). [008E.4] It also chooses whether a version may follow a rejected one, further requirements of a
+  decision from a fixed kernel list, and at most two records of a decision in its own tables (§4.9). Each is data the
+  kernel turns into its own SQL; none can loosen a kernel check.
 
 ### 4.2 Roles [POLICY]
 
@@ -538,6 +541,12 @@ The subject-independent scientific record (migration 0007, `relay/public/_worker
   uniqueness. A committed request is acknowledged from its event, naming its own subject
   and version, while the caller is authenticated, active and unrestricted, and may still author; it creates nothing and
   moves no head, and a refused acknowledgement does not tell whether the original committed.
+- **After a rejection (008E.4, §4.9).** The domain chooses explicitly whether an author may create the successor of a
+  rejected head (`allow`) or not (`deny`: `rejection_final`). Under `deny` the check runs inside the transaction after
+  the head check, and is required again before commit of the new version's stored parent, so an omitted guard check
+  aborts the batch. It is never a replay check. The rejected version and its decision never change; a successor never
+  erases the rejection; an accepted or revised parent takes its successor as before. The policy governs a subject's
+  lineage only: there is no global content uniqueness and no reopening.
 - **Not here.** Reviews, consent, decisions and withdrawal (local since 008E.3, §4.8), publication, external effects, the outbox, tasks, claims,
   leases, leaderboards and every Gazette and Geroprotectors capability. No operator, bootstrap or enrollment principal
   creates a scientific record. No per-project or per-identity version quota locally: version quotas and storage-abuse
@@ -605,6 +614,8 @@ publication, retraction, external withdrawal effect, artifact verification or ou
     holding in every kind;
   - every required consent;
   - a version declaring no external artifact (D-E9: `artifacts_unverified` until 008F).
+
+  A domain may add requirements of a decision and records of it in the same batch (§4.9); neither changes these rules.
 - **Exact state (§10.1).** A decision binds the version's moderation revision (its review records, consents and consent
   withdrawals; a count, never a time). An acceptance also binds the exact ids of the qualifying reviews and counted
   consents. Inside the transaction the revision must be unchanged and each list equal to the set that qualifies now, so
@@ -621,6 +632,83 @@ publication, retraction, external withdrawal effect, artifact verification or ou
   authority or a new version changes neither. A decision is not a permission to publish: current publication
   eligibility, which must respect current consent, is 008F's, and so is whether an accepted version may receive a
   replacement consent after a withdrawal (consent is given only to the undecided head until then).
+
+### 4.9 Static domain integration [POLICY, 008E Phase A D-E13 (2026-12-13), the 008E.4 task and its final review (2026-12-16); local since 008E.4]
+
+How a registered domain joins the shared kernel (`relay/public/_worker.js/coord-domains.js`, `coord-eligibility.js`,
+`coord-decisions.js`, `coord-subjects.js`; details in relay/README.md, 008E.4). No migration, no production domain.
+
+- **Static and trusted.** A domain is declarative data, defined once in code reviewed in this repository and bound to
+  exactly one kind; a branded registry is passed in by the trusted caller. Requests never register, select or
+  configure a domain, and supply no SQL, callback or code. There is no plugin loading, workflow engine or domain
+  administrator. A domain holds no database binding, statement or transaction of its own; the kernel turns its choices
+  into its own SQL. An unknown, malformed or missing configuration fails closed.
+- **Shared invariants.** No domain changes:
+  - identity, current authentication and standing;
+  - kind and project scope, ownership and membership;
+  - scientific authority through the exact grant;
+  - immutable versions, content and contributors;
+  - the independence exclusions and distinct-identity quorum;
+  - exact-version reviews and consent, the exact evidence sets and moderation revision;
+  - the artifact restriction and one decision per version;
+  - expected-state protection, exact-record targeting;
+  - the counted effects, post-conditions and the one audit event per change.
+  A domain can add a refusal or a record, nothing else.
+- **Successors after a rejection.** `after_rejection`, required in every definition: `allow` or `deny` (§4.7).
+- **Requirements.** `requires`, a possibly empty list from a fixed kernel list. Each entry belongs to one operation and
+  carries the kernel's condition and refusal:
+  - `assigned_decider`: a decision only under a steward grant of the project itself (`decider_unassigned`);
+  - `participating_creator`: an acceptance only while the version's creator is the project's owner or a live member
+    (`creator_departed`).
+  They are checked inside the decision's own guard, after every kernel check, from the transaction's own rows, so they
+  only refuse. They are deterministic, bounded and read only. They are never replay checks.
+- **Pre-commit integrity** (final review, 2026-12-16). Each requirement, and the `deny` policy (§4.7), is stated a
+  second time, independently, as a post-condition of what the change stored:
+  - `assigned_decider`: the decision's grant is a project grant;
+  - `participating_creator`: the decision is no acceptance, or its version's creator is its project's owner or a live
+    member;
+  - `deny`: the new version's stored parent has no `reject` decision.
+
+  These join the operation's existing post-condition statement, which runs only when the guard applied. A refusal
+  keeps its own code; a replay re-evaluates nothing and writes nothing. A guard that omitted the check aborts the whole
+  batch before commit (`outcome_unknown`, nothing written). An eligible change commits as before.
+- **Records.** `records`, at most two, each a table, the outcomes it records and fields from a fixed list:
+  - *The row.* One row the kernel writes into `dom_<kind>_<table>` in the decision's batch, after the decision. It holds
+    the decision event and the decision (provenance), the project and the version (scope), and the chosen fields
+    (subject, digest, outcome), each from the kernel's expression.
+  - *Before commit.* The row's count is asserted, and the post-conditions require exactly one row for the event or the
+    decision, with the decision's values. Any failure aborts the decision whole. A replay writes nothing.
+  - *Ownership.* A table name has one reading (no underscore in `table`), so it never names another kind's table or a
+    kernel table. Records only append; no update, deletion or external effect is offered.
+- **Statements.** A decision is 7, 9 or 11 of the 16; 5 remain for 008F's outbox inserts and their assertions. A
+  version is 9 under either policy. The pre-commit integrity checks add no statement.
+- **Trust boundary.** This is confinement by construction and review, not a sandbox:
+  - a domain's record tables are created by its own reviewed migration, which the kernel trusts. Each production domain
+    migration is reviewed explicitly for:
+    - append-only record semantics;
+    - exact domain ownership;
+    - exact project, version and decision scope;
+    - no cross-domain write and no unauthorized write to a shared kernel table;
+    - no unexpected trigger side effect;
+    - the provenance and uniqueness constraints its records need.
+
+    No trigger in it may bypass these boundaries;
+  - domain policy, like every domain choice, has no database rule. The operation enforces it twice inside the
+    transaction, in the guard and in an independent post-condition; either alone refuses. The database enforces the
+    kernel's minimum;
+  - omitting a condition from both, or defining the domain without it, commits the change. That rests on the trusted
+    operation code: these checks guard against a defective check in one place, not against malicious repository
+    code.
+- **Not here.** Domain requirements of other operations, domain reads, the outbox and every external effect (008F),
+  and any production domain (each needs its own review: Gazette, Geroprotectors with D-E16).
+- **For 008F.** 008F needs these from this boundary:
+  - authorized creation of external effects, and an outbox row written atomically with an applicable decision (the
+    statements left free);
+  - an executor authority independent of scientific authority, with idempotent execution and reconciliation;
+  - trusted locator handling, artifact verification and immutable snapshots;
+  - current publication eligibility and publication withdrawal;
+  - consent withdrawal during a restriction or suspension, and replacement consent after a historical acceptance.
+  There is no generic external workflow engine: adjudication stays separate from execution.
 
 ## 5. Last-steward protection (ID-2) [POLICY]
 
@@ -1353,9 +1441,9 @@ so a decision is acknowledged after its consent was withdrawn.
   authority, single use of a code, once-only initialization, and the last-steward guard.
 - node:sqlite is the only local test store for now (Task 007 decision D6), and its results are labelled as
   node:sqlite evidence. Atomicity in production needs P2 [VERIFY].
-- Not yet available to rely on: the shared transaction interface for domain guards and effects (§1.3, 008E.4),
-  recovery (§7), and the Gazette and Geroprotectors capabilities (DOMAIN). The version interface exists locally since
-  008E.2 (§4.7), the review, consent and decision interfaces since 008E.3 (§4.8).
+- Not yet available to rely on: recovery (§7), and the Gazette and Geroprotectors capabilities (DOMAIN). The version
+  interface exists locally since 008E.2 (§4.7), the review, consent and decision interfaces since 008E.3 (§4.8), and
+  the static domain integration since 008E.4 (§4.9).
 - [008E.2, D-E6] The one exemption from the 1 KiB bound-value limit (D11, O14): a scientific version's validated
   content, at most 16,384 UTF-8 bytes, bound only through the adapter's opaque content value and only as `@content` of
   the content insert. Every other bound string keeps the 1 KiB limit, under any name; the 100-name, 100,000-byte SQL
@@ -1548,6 +1636,16 @@ sequentially, never concurrent.
 Evidence for 008E.3 is node:sqlite and Node's WebCrypto only, one call at a time; competing decisions are interleaved
 sequentially, never concurrent.
 
+[008E.4] The static domain integration adds no migration. It adds these to P1, P2 and P3:
+- a decision of 9 or 11 statements: each domain record an `INSERT ... SELECT` over a comma join of the decision row and
+  this attempt's event, with correlated subqueries in its values, its `changes` exactly 1;
+- its post-conditions (a count of this event's or decision's rows, and an equality of the values), and the
+  requirement and `deny` post-conditions, each a correlated read in the existing post-condition statement;
+- the rollback of an 11-statement decision aborted at any statement;
+- a missing or malformed domain table aborting the batch before commit.
+Each domain's record tables need a reviewed migration of their own before the domain is registered. Evidence for
+008E.4 is node:sqlite and Node's WebCrypto only, one call at a time.
+
 ## 16. Other superseded parts of the Consolidation 06 proposal
 
 | Consolidation 06 | Now |
@@ -1596,7 +1694,7 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O12 | the §9.5 lost responses for code issuance and for mode A bootstrap redemption (an explicit blocker for bootstrap redemption) | **Decided (D2, D5, §9.5)** | — | — |
 | O13 | audit: the event id scheme, visibility of events that concern a whole identity, export and retention | **Event ids decided (D10, §10).** Visibility, export and retention stay OPEN | PA (export and retention); audit reads need the visibility policy | before any audit read; before production |
 | O14 | limits and quotas on code issuance and on failed redemptions | **Decided (D11):** initial, configurable issuance quotas counted inside the guard; values of at most 1 KiB and batches of at most 16 statements, with one exemption for a scientific version's validated content (16 KiB, §11; 008E.2). Failure throttles stay OPEN for the endpoint stage, and so do version quotas and storage-abuse prevention for scientific records (008E.2 final review) | PA | the endpoint proposal |
-| O15 | the shared version, review, decision and transaction interfaces | **Version interface decided (008E Phase A, D-E5 to D-E9; 008E.2, §4.7)** and local. **Review, consent and decision interfaces decided (D-E9 to D-E12; 008E.3, §4.8)** and local. The transaction interface for domain guards and effects: 008E.4 | SK, GZ | 008E.4 |
+| O15 | the shared version, review, decision and transaction interfaces | **Version interface decided (008E Phase A, D-E5 to D-E9; 008E.2, §4.7)** and local. **Review, consent and decision interfaces decided (D-E9 to D-E12; 008E.3, §4.8)** and local. **The static domain integration (D-E13; 008E.4, §4.9)** approved at the 008E.4 final review and local | SK, GZ | 008E.4 |
 | O16 | canon-v1: A4, A5, Python parity, the Workers runtime | **A4 and A5 decided (D-E5, D-E6; §13).** Python parity and the Workers runtime stay OPEN | GZ, PA (and any client-side digest) | §13 |
 | O17 | whether a project can exist in a kind that is not yet initialized | **Decided (008E Phase A, D-E1):** no; local since 008E.1a (`kind_uninitialized`, and `coord_projects.kind` references `coord_kind_init`) | — | — |
 
@@ -1881,3 +1979,14 @@ the record is kept outside this repository (`plsi-investigations/consolidation-0
 | Historical contributor independence is a conservative initial policy; the Geroprotectors domain design may review it for long-lived communal records | §4.8 |
 | Supporting evidence apart from the complete moderation history; the history is never copied into the evidence; the same-second ordering limitation for uncounted consent withdrawals | §4.8 |
 | Open for 008F: consent withdrawal during a restriction or suspension, before production publication; replacement consent after a historical acceptance; later criticism or retraction needs its own lifecycle | §4.8 |
+
+**Decisions for 008E.4 (task approval and choices taken in the task, 2026-12-16).** The record is kept outside this
+repository (`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`, §13).
+
+| Decision | Recorded in |
+|---|---|
+| Approved with the task: static, trusted, kind-bound domain registration; additional domain guards inside the authoritative transaction, refusal only; constrained transactional domain effects, at most two per decision, within the 16 statements; an explicit `allow`/`deny` policy for successors after a rejection; two contrasting synthetic domains; no migration | §4.9, §4.7 |
+| Taken in the task, for review: requirements as a fixed kernel list by name (no domain SQL); `assigned_decider` and `participating_creator` with their refusals; records as kernel-built single-row appends into `dom_<kind>_<table>` with a fixed field list, provenance and scope always written; the post-conditions (one row of the event or decision, values from the request and the version); requirements never replay checks; `after_rejection` reading the exact parent only, refusal `rejection_final`, after the head check | §4.9; relay/README.md (008E.4) |
+| Recorded limitations: confinement, not a sandbox (domain migrations are trusted); domain policy has no database rule of its own; a missing record table fails closed as `outcome_unknown`; under `deny` the same content may still start a new subject; the same-second ordering of uncounted consent withdrawals (deferred audit hardening, no global sequence) | §4.9, §4.8 |
+| Approved at the final review (2026-12-16): all six choices taken in the task; no migration; no production domain; at most two records per decision; synthetic domain tables as test fixtures only; declarative, trusted, static integration; architectural confinement rather than a sandbox | §4.9 |
+| Final review correction: each domain requirement and the `deny` policy also as an independent post-condition of what was stored, in the existing post-condition statement (no statement added: decisions 7, 9, 11; versions 9); a guard that omits one aborts before commit; omitting both rests on the trusted operation; the review list for production domain migrations | §4.9, §4.7 |

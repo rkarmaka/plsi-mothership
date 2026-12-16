@@ -26,8 +26,17 @@
 // the fingerprint.
 // Atomicity: one protected change (coord-op.js) in the kind's scope writes the evidence rows (one statement), then the
 // decision row, which migration 0008 makes seal them; the post-conditions require exactly the named evidence and the
-// decision's fields before commit. Statements: 7 (two effects), leaving room for two domain effects and two outbox
-// inserts within the 16 (008E.4, 008F).
+// decision's fields before commit. Statements: 7 (two effects), and 2 more for each domain record (below).
+// Domain integration (008E.4, COORD §4.9). After every kernel check the guard checks the domain's requirements
+// (coord-eligibility.js decisionRequirements: kernel conditions, so they only refuse), and the post-conditions require
+// each again, written independently, of the decision as stored (requirementsHeld), so a guard that omitted one aborts
+// the batch before commit instead of committing a decision the domain forbids. After the decision row, each
+// record the domain keeps of this outcome (coord-domains.js `records`, at most two) is one row that the kernel's
+// INSERT writes into dom_<kind>_<table>, from this attempt's event and decision row only: the event and the decision
+// (provenance), the project and the version (scope), and the fields the domain chose. Its count is asserted (1), and
+// before commit the post-conditions require exactly one row of this event or decision in that table, holding the
+// decision's values; any failure aborts the decision with it. Statements: 7, 9 or 11, leaving room for two outbox
+// inserts and their assertions within the 16 (008F). A replay writes no record.
 // Replays (§10.1): the identical request after a commit is answered from its event while the runner's checks hold and
 // the grant it names still gives the caller steward authority over the project. The revision, the evidence, the
 // version's state and the independence it consumed are never replay checks, so a committed decision is acknowledged
@@ -38,8 +47,8 @@ import { parseNonce } from './coord-codes.js';
 import { exactly } from './coord-fields.js';
 import { isId, newId } from './coord-ids.js';
 import { domainFor } from './coord-domains.js';
-import { HEAD, UNDECIDED, counted, independent, moderationRevision, participants, qualifying, versionOf }
-  from './coord-eligibility.js';
+import { HEAD, UNDECIDED, counted, decisionRequirements, independent, moderationRevision, participants, qualifying,
+  requirementsHeld, versionOf } from './coord-eligibility.js';
 import { actorCheck } from './research-auth.js';
 
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
@@ -75,6 +84,32 @@ const THIS = 'ev.key = @key AND ev.attempt = @attempt';
 // This attempt's evidence rows, as x.
 const EVIDENCE = `coord_decision_evidence AS x JOIN coord_events AS ev ON x.decide_event = ev.id WHERE ${THIS}`;
 
+// (008E.4) The fields a domain record may keep besides its provenance and scope: what the INSERT writes, from the
+// decision row d, and what the post-condition expects, from the request.
+const KEPT = Object.freeze({
+  subject_id: ['(SELECT dv.subject_id FROM coord_versions AS dv WHERE dv.id = d.version_id)',
+    '(SELECT subject_id FROM coord_versions WHERE id = @version_id)'],
+  digest: ['(SELECT dv.digest FROM coord_versions AS dv WHERE dv.id = d.version_id)',
+    '(SELECT digest FROM coord_versions WHERE id = @version_id)'],
+  outcome: ['d.outcome', '@outcome'],
+});
+// The domain's records of this outcome: for each, its effect and its two post-conditions.
+function recorded(domain, outcome) {
+  const kept = domain.records.filter((r) => r.on.includes(outcome)).map((r) => [`dom_${domain.kind}_${r.table}`,
+    r.record]);
+  return {
+    effects: kept.map(([table, fields]) => ({ rows: 1, sql: `INSERT INTO ${table} (decide_event, decision_id, `
+      + `project_id, version_id${fields.map((f) => `, ${f}`).join('')}) SELECT ev.id, d.id, ev.project_id, d.version_id`
+      + `${fields.map((f) => `, ${KEPT[f][0]}`).join('')} FROM coord_decisions AS d, ${CURRENT} `
+      + 'AND d.decide_event = ev.id' })),
+    post: kept.flatMap(([table, fields]) => [`(SELECT count(*) FROM ${table} AS dr WHERE dr.decide_event = @event_id `
+      + 'OR dr.decision_id = @decision_id) = 1',
+    `EXISTS (SELECT 1 FROM ${table} AS dr WHERE dr.decide_event = @event_id AND dr.decision_id = @decision_id `
+      + 'AND dr.project_id = @project_id AND dr.version_id = @version_id'
+      + `${fields.map((f) => ` AND dr.${f} = ${KEPT[f][1]}`).join('')})`]),
+  };
+}
+
 // Decides a version. input: {kind, project_id, version_id, outcome, reason, grant_id, rev, reviews, consents, nonce},
 // exactly: reason '' for accept, a reason code otherwise; reviews and consents the evidence ids, both [] unless
 // accepting. Before any store call: bad_request (form, a malformed field, an outcome other than accept, revise,
@@ -85,8 +120,10 @@ const EVIDENCE = `coord_decision_evidence AS x JOIN coord_events AS ev ON x.deci
 // version_not_found (unknown, or not of the project); not_independent; already_decided;
 // version_superseded; artifacts_unverified (accepting a version that declares external artifacts); state_changed (the
 // moderation revision, or an evidence list that is not the qualifying or counted set now); reviews_insufficient;
-// consent_missing; id_collision. External on success: {ok, replay, kind, project_id, version_id, decision_id,
-// outcome}.
+// consent_missing; id_collision; then the domain's requirements, in the kernel's order (008E.4): decider_unassigned,
+// creator_departed. A requirement is never checked on a replay. A requirement the guard failed to check, but that the
+// decision breaks, aborts it before commit: outcome_unknown, nothing written. External on success: {ok, replay, kind, project_id,
+// version_id, decision_id, outcome}.
 export async function decideVersion(binding, domains, cred, input) {
   if (!exactly(input, FIELDS)) return refusal('bad_request');
   const { kind, project_id: projectId, version_id: versionId, outcome, reason, grant_id: grantId, rev, nonce } = input;
@@ -101,6 +138,7 @@ export async function decideVersion(binding, domains, cred, input) {
   const domain = domainFor(domains, kind);
   if (!domain) return refusal('kind_unsupported');
   const evidence = { reviews: JSON.stringify(reviews), consents: JSON.stringify(consents) };
+  const records = recorded(domain, outcome);
   const result = await protectedChange(binding, {
     action: 'decide', by: actorCheck(cred, { scope: 'kind', kind }), nonce,
     params: { project_id: projectId, version_id: versionId, outcome, reason, grant_id: grantId, rev, ...evidence },
@@ -128,16 +166,19 @@ export async function decideVersion(binding, domains, cred, input) {
         + '>= @minimum') },
       { error: 'consent_missing', sql: accepting(`NOT EXISTS (SELECT 1 FROM (${participants(domain)}) AS need `
         + `WHERE NOT EXISTS (SELECT 1 FROM (${counted(domain)}) AS given WHERE given.rid = need.rid))`) },
-      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_decisions WHERE id = @decision_id)' }],
+      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_decisions WHERE id = @decision_id)' },
+      ...decisionRequirements(domain)],
     effects: [
       { rows: reviews.length + consents.length, sql: 'INSERT INTO coord_decision_evidence (decide_event, review_id, '
         + `consent_id) SELECT ev.id, j.value, NULL FROM json_each(@reviews) AS j, ${CURRENT} `
         + `UNION ALL SELECT ev.id, NULL, k.value FROM json_each(@consents) AS k, ${CURRENT}` },
       { rows: 1, sql: 'INSERT INTO coord_decisions (id, version_id, decider, grant_id, outcome, reason, rev, reviews, '
         + 'consents, decided_at, decide_event) SELECT ev.decision_id, ev.version_id, ev.actor, ev.grant_id, @outcome, '
-        + `nullif(@reason, ''), @rev, @review_count, @consent_count, ev.at, ev.id FROM ${CURRENT}` }],
+        + `nullif(@reason, ''), @rev, @review_count, @consent_count, ev.at, ev.id FROM ${CURRENT}` },
+      ...records.effects],
     // Before commit: this event's decision is the caller's, of the version, with the outcome, reason, grant, revision
-    // and counts requested, at the event's time; its evidence is exactly the named reviews and consents.
+    // and counts requested, at the event's time; its evidence is exactly the named reviews and consents; it meets the
+    // domain's requirements; and the domain's records of it are exact.
     post: [
       'EXISTS (SELECT 1 FROM coord_decisions AS d JOIN coord_events AS ev ON d.decide_event = ev.id '
         + `WHERE ${THIS} AND d.id = @decision_id AND d.version_id = @version_id AND d.decider = @actor_rid `
@@ -149,6 +190,8 @@ export async function decideVersion(binding, domains, cred, input) {
         + 'AND x.review_id = j.value))',
       `NOT EXISTS (SELECT 1 FROM json_each(@consents) AS k WHERE NOT EXISTS (SELECT 1 FROM ${EVIDENCE} `
         + 'AND x.consent_id = k.value))',
+      ...requirementsHeld(domain),
+      ...records.post,
     ],
   });
   return answered(result, result.ok ? { replay: result.outcome === 'replayed', kind: result.event.kind,
