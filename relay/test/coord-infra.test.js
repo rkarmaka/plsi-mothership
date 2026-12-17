@@ -119,19 +119,21 @@ function refusedSql(d1, sql, ...values) {
 
 // K: registries
 
-test('K1 0003 to 0008 register no kind and exactly the 008C, 008D, 008E.1a, 008E.1b, 008E.2 and 008E.3 actions; a fresh store has no kind, code, grant or event', () => {
+test('K1 0003 to 0009 register no kind and exactly the 008C, 008D, 008E.1a, 008E.1b, 008E.2, 008E.3 and 008F.1 actions; a fresh store has no kind, code, grant or event', () => {
   const d1 = fakeD1();
   assert.equal(count(d1, 'coord_kinds'), 0);
   for (const t of ['coord_kind_init', 'coord_codes', 'coord_roles', 'coord_events']) assert.equal(count(d1, t), 0, t);
   assert.deepEqual(d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action),
     ['bootstrap_cancel', 'bootstrap_issue', 'bootstrap_redeem', 'code_cancel', 'code_issue', 'consent_grant',
-      'consent_withdraw', 'decide', 'enroll', 'member_join', 'member_leave', 'member_offer', 'member_remove',
+      'consent_withdraw', 'decide', 'effect_cancel', 'effect_claim', 'effect_observe', 'effect_report', 'effect_requeue',
+      'enroll', 'executor_create', 'executor_revoke', 'member_join', 'member_leave', 'member_offer', 'member_remove',
       'offer_cancel', 'project_code_cancel', 'project_code_issue', 'project_create', 'project_role_grant',
       'project_role_renounce', 'project_role_revoke', 'reinstate', 'restrict', 'review', 'review_supersede',
       'review_withdraw', 'revoke_self', 'role_grant', 'role_renounce', 'role_revoke', 'rotate', 'subject_create',
       'suspend', 'unrestrict', 'version_create']);
   for (const f of ['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql', '0005_projects_membership.sql',
-    '0006_project_roles.sql', '0007_subjects_versions.sql', '0008_reviews_consent_decisions.sql']) {
+    '0006_project_roles.sql', '0007_subjects_versions.sql', '0008_reviews_consent_decisions.sql',
+    '0009_executors_outbox.sql']) {
     assert.doesNotMatch(readFileSync(new URL(f, MIGRATIONS), 'utf8'), /INSERT INTO coord_kinds/, f);
   }
 });
@@ -570,7 +572,7 @@ const bumpEvents = (d1) => get(d1, "SELECT count(*) AS n FROM coord_events WHERE
 // The 0004 lifecycle fields and the 0005 project fields (008E.1a): null on every 008C event.
 const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
   project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
-  review_id: null, consent_id: null, decision_id: null });
+  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
 
 test('R1 applied: one event with the request key and fingerprint, each effect exactly once, values from the event', async () => {
   const d1 = world();
@@ -623,7 +625,7 @@ test('R3 a reused nonce with anything else changed is request_reused and changes
 
 test('R4 every refusal changes nothing and writes no event; precedence: schema, kind, actor, request, then the operation', async () => {
   const cases = [
-    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (9)')],
+    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (10)')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 4')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 3')],
     ['kind_unsupported', null, { scope: 'kind', kind: 'kind_z' }],
@@ -636,7 +638,7 @@ test('R4 every refusal changes nothing and writes no event; precedence: schema, 
     ['test_first', null, KIND_A, 1, [{ error: 'test_first', sql: '0' }, { error: 'test_second', sql: '0' }]],
     ['coord_schema_mismatch', (d1) => { // the schema outranks every other failure
       states.revoke(d1, A);
-      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (9)');
+      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (10)');
     }, { scope: 'kind', kind: 'kind_z' }],
     ['kind_unsupported', (d1) => states.revoke(d1, A), { scope: 'kind', kind: 'kind_z' }],
     ['identity_suspended', null, KIND_A, 1, [{ error: 'test_refused', sql: '0' }], (d1) => states.suspend(d1, A)],
@@ -673,7 +675,7 @@ test('R5 a replay needs current authentication and authority: a historical event
   assert.deepEqual(await replayAfter((d1) => { states.initKind(d1, 'kind_a'); states.restrict(d1, A, 'kind_a'); }),
     refusal('identity_restricted'));
   assert.deepEqual(await replayAfter((d1) => states.rotate(d1, A)), refusal('credential_outdated'));
-  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (9)')), refusal('coord_schema_mismatch'));
+  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (10)')), refusal('coord_schema_mismatch'));
   // An authority check marked for replays is required again; a state check is not (the change consumed its state).
   const authorityGone = [{ error: 'test_not_allowed', sql: "EXISTS (SELECT 1 FROM bumps WHERE id = 3 AND n = 0)", replay: true }];
   assert.deepEqual(await replayAfter((d1) => d1.raw.exec('UPDATE bumps SET n = 5 WHERE id = 3'), authorityGone), refusal('test_not_allowed'));
@@ -885,16 +887,20 @@ test('R13 each principal runs only its own actions, so no change without a crede
   // when its event lacks that action's fields, as this synthetic change does: the batch aborts, so it reads as unknown,
   // and nothing is written.
   const actions = d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action);
-  assert.equal(actions.length, 35); // the nine of 0003, the six of 0004, the six of 0005, the five of 0006, the two of 0007,
-  // the six of 0008 and test_bump
+  assert.equal(actions.length, 42); // the nine of 0003, the six of 0004, the six of 0005, the five of 0006, the two of 0007,
+  // the six of 0008, the seven of 0009 and test_bump
   const lifecycle = ['reinstate', 'restrict', 'revoke_self', 'rotate', 'suspend', 'unrestrict'];
   const project = ['project_create', 'member_offer', 'offer_cancel', 'member_join', 'member_leave', 'member_remove',
     'project_code_issue', 'project_code_cancel', 'project_role_grant', 'project_role_revoke', 'project_role_renounce'];
   const science = ['subject_create', 'version_create', 'review', 'review_supersede', 'review_withdraw', 'consent_grant',
     'consent_withdraw', 'decide'];
-  const shaped = [...lifecycle, ...project, ...science];
-  const own = { bootstrap: ['bootstrap_cancel', 'bootstrap_issue'], enrollment: ['enroll'], operator: ['reinstate', 'suspend'] };
-  const reserved = [...own.bootstrap, ...own.enrollment, ...own.operator];
+  // 0009 (008F.1): the steward's execution actions are shaped too; the executor's own three are reserved to an executor
+  // credential, whose principal executor-auth.test.js (EA9) runs against every action.
+  const execution = ['executor_create', 'executor_revoke', 'effect_cancel', 'effect_requeue'];
+  const shaped = [...lifecycle, ...project, ...science, ...execution];
+  const own = { bootstrap: ['bootstrap_cancel', 'bootstrap_issue'], enrollment: ['enroll'], operator: ['reinstate', 'suspend'],
+    executor: ['effect_claim', 'effect_observe', 'effect_report'] };
+  const reserved = [...own.bootstrap, ...own.enrollment, ...own.operator, ...own.executor];
   for (const action of actions) {
     for (const [principal, spec, allowed] of [
       ['bootstrap', bump(BOOTSTRAP, nonce(), { action, scope: KIND_A }), own.bootstrap.includes(action)],
@@ -1033,7 +1039,8 @@ test('U4 fingerprints: versioned and domain-separated; any change of action, pri
 test('U5 COORD secrets: the bootstrap and research secrets are each well formed and share no material with each other or WIRE', async () => {
   const other = sha('synthetic bootstrap secret, tests only');
   const bytes = Buffer.from(RS, 'hex');
-  assert.deepEqual([...COORD_SECRETS], ['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET', 'COORD_OPERATOR_SECRET']); // IR11
+  assert.deepEqual([...COORD_SECRETS], ['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET', 'COORD_OPERATOR_SECRET',
+    'COORD_EXECUTOR_SECRET']); // IR11, EA2
   const both = { RESEARCH_TOKEN_SECRET: RS, COORD_BOOTSTRAP_SECRET: other };
   assert.deepEqual(Buffer.from(await coordKey(both, 'COORD_BOOTSTRAP_SECRET')).toString('hex'), other);
   assert.deepEqual(Buffer.from(await coordKey(both, 'RESEARCH_TOKEN_SECRET')).toString('hex'), RS);
@@ -1116,7 +1123,7 @@ test('Z1 the new modules: their imports, no logging or network, off every route,
   assert.deepEqual(imports('coord-keys.js'), ['sign.js']);
   assert.deepEqual(imports('coord-authority.js'), []);
   assert.deepEqual(imports('coord-op.js'), ['coord-authority.js', 'coord-codes.js', 'coord-ids.js', 'coord-store.js', 'coord.js',
-    'research-auth.js']); // coord-authority.js: the restriction definition (0004)
+    'executor-auth.js', 'research-auth.js']); // coord-authority.js: the restriction definition (0004); executor-auth.js: 008F.1
   assert.deepEqual(imports('coord-voids.js'), ['coord-op.js']); // 008D.1
   const NEW = ['coord-ids.js', 'coord-codes.js', 'coord-keys.js', 'coord-authority.js', 'coord-op.js', 'coord-voids.js'];
   for (const f of NEW) assert.doesNotMatch(source(f), /console\.|\bfetch\(|RELAY_KV|headers\.get|bearer|Date\.now/, f);

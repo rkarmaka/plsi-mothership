@@ -54,7 +54,7 @@ const refused = (error) => ({ ok: false, error });
 // The 0004 lifecycle fields and the 0005 project fields (008E.1a): null on every 008C event.
 const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
   project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
-  review_id: null, consent_id: null, decision_id: null });
+  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
 
 const opEnroll = (d1, input = {}, secret = BS, env = ENV) =>
   issueOperatorEnrollmentCode(d1, env, secret, { kind: KIND_A, nonce: nonce(), ...input });
@@ -231,7 +231,7 @@ test('BI3 issuance refusals change nothing: kind, initialization, bound identity
   states.restrict(d1, C, 'kind_b');
   assert.equal((await opBoot(d1, { rid: C })).internal.outcome, 'applied');
   // The exact schema is checked inside the transaction, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (9)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (10)');
   await unchanged(d1, () => opEnroll(d1, { kind: 'kind_z' }), refused('coord_schema_mismatch'));
 });
 
@@ -551,9 +551,10 @@ test('BZ1 the 008C.2 modules: imports, no logging or network, off every route; B
   }
   assert.equal([...issue.matchAll(/by: BOOTSTRAP/g)].length, 3);
   // No module writes a registry, and the migrations stay as committed: 008C.2 adds none, 008D.1 adds 0004 (IR1), 008E.1a
-  // adds 0005 (PJ12), 008E.1b adds 0006 (PX1), 008E.2 adds 0007 (SX1), 008E.3 adds 0008 (DX1).
+  // adds 0005 (PJ12), 008E.1b adds 0006 (PX1), 008E.2 adds 0007 (SX1), 008E.3 adds 0008 (DX1), 008F.1 adds 0009
+  // (XR1).
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
     ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
       '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql',
-      '0008_reviews_consent_decisions.sql']);
+      '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql']);
 });

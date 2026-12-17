@@ -64,7 +64,7 @@ test('SV1 a subject: one event, the subject, version 1, its content and contribu
   const ev = out.internal.event;
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0, actor: B, subject: null, kind: K.owned, role: null, code_id: null,
     grant_id: null, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null, project_id: p, offer_id: null,
-    membership_id: null, subject_id: o, version_id: v, digest: sha(TEXT), review_id: null, consent_id: null, decision_id: null });
+    membership_id: null, subject_id: o, version_id: v, digest: sha(TEXT), review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'subject_create',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'subject_create', principal: B,
       scope: `kind:${K.owned}`, params: { project_id: p, digest: sha(TEXT), contributors: JSON.stringify([C]) } }) });

@@ -12,15 +12,16 @@ import { requestFingerprint, requestKey } from './coord-codes.js';
 import { newId } from './coord-ids.js';
 import { restrictedIn } from './coord-authority.js';
 import { actorRefusal, isActorCheck } from './research-auth.js';
+import { executorRefusal, isExecutorCheck } from './executor-auth.js';
 
 // For effects: `FROM ${CURRENT}` reads this attempt's event as ev, and no row when the guard refused. Reading the
 // event by its key alone would also find an earlier attempt's event.
 export const CURRENT = 'coord_events AS ev WHERE ev.key = @key AND ev.attempt = @attempt';
 const MINE = 'EXISTS (SELECT 1 FROM coord_events WHERE key = @key AND attempt = @attempt)';
 
-// The principals besides a research credential (an actorCheck()). Before calling, the caller has verified the
-// bootstrap secret (BOOTSTRAP) or the operator's secret (OPERATOR) with presentedRefusal() (coord-keys.js), or refused
-// any Authorization header for an enrollment (ENROLLMENT).
+// The principals besides a research or executor credential (actorCheck(), executorCheck()). Before calling, the
+// caller verified the bootstrap secret (BOOTSTRAP) or the operator's secret (OPERATOR) with presentedRefusal()
+// (coord-keys.js), or refused any Authorization header for an enrollment (ENROLLMENT).
 export const BOOTSTRAP = Object.freeze({ principal: 'bootstrap' });
 export const ENROLLMENT = Object.freeze({ principal: 'enrollment' });
 export const OPERATOR = Object.freeze({ principal: 'operator' });
@@ -30,19 +31,23 @@ export const OPERATOR = Object.freeze({ principal: 'operator' });
 // operator's secret only suspends and reinstates, at identity scope, and holds no role, code, credential or read. A
 // credential runs any other registered action; its operation adds the role authority (§3.4 step 3). The database's
 // rules read an event's actor as authenticated, so this keeps a change without a credential from acting as its
-// subject. Migration 0004 also refuses the actor 'operator' on any other action, and any other actor on these two.
+// subject. Migration 0004 also refuses the actor 'operator' on any other action, and any other actor on these two; 0009
+// binds the executor's three (008F.1, COORD §4.10) to executor actors alike, and refuses its creating an effect.
 const OWN_ACTIONS = Object.freeze({ bootstrap: Object.freeze(['bootstrap_issue', 'bootstrap_cancel']),
-  enrollment: Object.freeze(['enroll']), operator: Object.freeze(['suspend', 'reinstate']) });
+  enrollment: Object.freeze(['enroll']), operator: Object.freeze(['suspend', 'reinstate']),
+  executor: Object.freeze(['effect_claim', 'effect_report', 'effect_observe']) });
 const NOT_FOR_CREDENTIALS = Object.freeze(Object.values(OWN_ACTIONS).flat());
+const NOT_FOR_EXECUTORS = new RegExp('^\\s*(INSERT|REPLACE)\\b[^(]*?\\bINTO\\s+'
+  + 'coord_(effects|effect_producers|executors|executor_types)\\b', 'i');
 
 const MAX_STATEMENTS = 16; // coord-store.js
 const RESERVED = /^(key|attempt|event_id|fingerprint|action|scope_kind|actor_\w*)$/;
 const ERROR = /^[a-z][a-z0-9_]{0,63}$/;
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
-// The event's columns an operation fills (migrations 0003 to 0008). The runner fills the others.
+// The event's columns an operation fills (migrations 0003 to 0009). The runner fills the others.
 const EVENT_FIELDS = Object.freeze(['subject', 'kind', 'role', 'code_id', 'grant_id', 'commitment', 'restriction_id',
   'suspension_id', 'gen', 'tv', 'voided', 'project_id', 'offer_id', 'membership_id', 'subject_id', 'version_id',
-  'digest', 'review_id', 'consent_id', 'decision_id']);
+  'digest', 'review_id', 'consent_id', 'decision_id', 'executor_id', 'effect_id', 'attempt_id']);
 // Those the runner reports back on the event, as stored: every field but the commitment, which no answer needs.
 const REPORTED = Object.freeze(EVENT_FIELDS.filter((f) => f !== 'commitment'));
 // The target of an effect's INSERT, UPDATE or DELETE: never the events or the assertion view.
@@ -67,8 +72,25 @@ function scopeKind(s) {
 function principalOf(by, scope, event) {
   if (isActorCheck(by)) {
     if (scope !== undefined) throw new TypeError('a credential carries its own scope');
-    return { name: by.values.actor_rid, kind: by.values.actor_kind ?? null, actor: '@actor_rid', check: by,
-      may: (action) => !NOT_FOR_CREDENTIALS.includes(action) };
+    const kind = by.values.actor_kind ?? null;
+    return { name: by.values.actor_rid, kind, actor: '@actor_rid', check: by,
+      may: (action) => !NOT_FOR_CREDENTIALS.includes(action),
+      row: 'LEFT JOIN coord_identities AS actor_row ON actor_row.rid = @actor_rid',
+      columns: 'actor_row.tv AS actor_tv, actor_row.status AS actor_status, '
+        + `${kind ? restrictedIn('@actor_rid', '@actor_kind') : '0'} AS actor_restricted`,
+      refusal: (d) => actorRefusal(d.actor_tv === null ? undefined : { tv: d.actor_tv, status: d.actor_status },
+        by.values.actor_tv, d.actor_restricted === 1) };
+  }
+  // An executor (008F.1): an executor marker in its fingerprint principal, and the one kind its check names.
+  if (isExecutorCheck(by)) {
+    if (scope !== undefined) throw new TypeError('a credential carries its own scope');
+    return { name: `executor:${by.values.actor_xid}`, kind: by.values.actor_kind, actor: '@actor_xid', check: by,
+      executor: true, may: (action) => OWN_ACTIONS.executor.includes(action),
+      row: 'LEFT JOIN coord_executors AS actor_row ON actor_row.id = @actor_xid',
+      columns: 'actor_row.tv AS actor_tv, actor_row.kind AS actor_xkind, '
+        + 'actor_row.revoked_at IS NOT NULL AS actor_revoked, actor_row.expires_at <= clock.now AS actor_expired',
+      refusal: (d) => executorRefusal(d.actor_tv === null ? undefined : { tv: d.actor_tv, kind: d.actor_xkind,
+        revoked: d.actor_revoked === 1, expired: d.actor_expired === 1 }, by.values.actor_xtv, by.values.actor_kind) };
   }
   if (by === BOOTSTRAP) {
     return { name: 'bootstrap', kind: scopeKind(scope), actor: "'bootstrap'", check: null,
@@ -84,7 +106,7 @@ function principalOf(by, scope, event) {
     return { name: 'operator', kind: null, actor: "'operator'", check: null,
       may: (action) => OWN_ACTIONS.operator.includes(action) };
   }
-  throw new TypeError('a principal: actorCheck(), BOOTSTRAP, ENROLLMENT or OPERATOR');
+  throw new TypeError('a principal: actorCheck(), executorCheck(), BOOTSTRAP, ENROLLMENT or OPERATOR');
 }
 
 // The values a statement names, from all the change's values.
@@ -173,8 +195,7 @@ function explain({ applied, results }, checks, who) {
     }
     if (holds[i] === 1) continue;
     if (!c.actor) return refused(c.error);
-    const row = d.actor_tv === null ? undefined : { tv: d.actor_tv, status: d.actor_status };
-    const why = actorRefusal(row, who.check.values.actor_tv, d.actor_restricted === 1);
+    const why = who.refusal(d);
     if (!why) throw badDiagnosis();
     return refused(why[0]);
   }
@@ -192,35 +213,37 @@ function statementsOf(s, who, checks) {
     + `${columns} FROM (SELECT unixepoch() AS now) AS clock ${joins} `
     + `WHERE ${checks.map((c) => `(${c.sql})`).join(' AND ')}`;
   // The diagnosis reads the clock the guard used when it applied, so a time check cannot flip between the two.
-  const actorColumns = who.check ? ', actor_row.tv AS actor_tv, actor_row.status AS actor_status, '
-    + `${who.kind ? restrictedIn('@actor_rid', '@actor_kind') : '0'} AS actor_restricted` : '';
+  const actorColumns = who.check ? `, ${who.columns}` : '';
   const diagnosis = `SELECT ${checks.map((c, i) => `coalesce((${c.sql}), 0) AS c${i}`).join(', ')}, `
     + 'prior.id AS ev_id, prior.attempt IS @attempt AS ev_mine, '
     + '(prior.fingerprint IS @fingerprint AND prior.action IS @action) AS ev_same, prior.at AS ev_at, '
     + `prior.actor AS ev_actor, ${REPORTED.map((f) => `prior.${f} AS ev_${f}`).join(', ')}${actorColumns} `
     + 'FROM (SELECT coalesce((SELECT at FROM coord_events WHERE key = @key AND attempt = @attempt), unixepoch()) '
     + 'AS now) AS clock LEFT JOIN coord_events AS prior ON prior.key = @key'
-    + (who.check ? ' LEFT JOIN coord_identities AS actor_row ON actor_row.rid = @actor_rid' : '')
+    + (who.check ? ` ${who.row}` : '')
     + ` ${joins}`;
-  const counted = (rows) => 'INSERT INTO coord_assert (ok) SELECT changes() = '
-    + `CASE WHEN ${MINE} THEN (${rows}) ELSE 0 END`;
-  const post = s.post.length
-    ? [`INSERT INTO coord_assert (ok) SELECT NOT ${MINE} OR (${s.post.map((p) => `(${p})`).join(' AND ')})`] : [];
-  return [guard, diagnosis, ...s.effects.flatMap((e) => [e.sql, counted(e.rows)]), ...post];
+  const post = s.post.length ? [postAssertion(s.post)] : [];
+  return [guard, diagnosis, ...s.effects.flatMap((e) => [e.sql, countedAssertion(e.rows)]), ...post];
 }
+
+// After each effect: it changed exactly its declared rows when this attempt's event exists, none otherwise; last: every
+// post-condition holds when it exists. Exported for the 008F.1 tests' labelled synthetic producer only.
+export const countedAssertion = (rows) => 'INSERT INTO coord_assert (ok) SELECT changes() = '
+  + `CASE WHEN ${MINE} THEN (${rows}) ELSE 0 END`;
+export const postAssertion = (conditions) => 'INSERT INTO coord_assert (ok) SELECT NOT '
+  + `${MINE} OR (${conditions.map((p) => `(${p})`).join(' AND ')})`;
 
 // Runs one protected change on the COORD_DB binding. spec:
 //   action   a registered action (coord_actions)
-//   by       actorCheck(credential, scope), BOOTSTRAP, ENROLLMENT or OPERATOR; scope ({scope: 'identity'} or
-//            {scope: 'kind', kind}) for the other three only, since a credential's check carries its own, and identity
-//            only for OPERATOR. BOOTSTRAP runs bootstrap_issue and bootstrap_cancel only, ENROLLMENT enroll only,
-//            OPERATOR suspend and reinstate only, and a credential none of those five
+//   by       actorCheck() or executorCheck() (each carries its scope), or BOOTSTRAP, ENROLLMENT or OPERATOR with scope
+//            ({scope: 'identity'} or {scope: 'kind', kind}; identity only for OPERATOR). Each runs only its own actions
+//            (OWN_ACTIONS); a research credential runs every other
 //   nonce    the request nonce (parseNonce); params: the request's parameters for its fingerprint (secrets as digests),
 //            including the prior state a lifecycle change expects (coord-authority.js)
 //   values   the change's own bound values; from: LEFT JOINs, each matching at most one row
 //   event    SQL for the event's subject, role, code_id, grant_id, commitment, restriction_id, suspension_id, gen, tv,
-//            voided, project_id, offer_id, membership_id, subject_id, version_id, digest, review_id, consent_id and
-//            decision_id, and its kind when identity-scoped
+//            voided, project_id, offer_id, membership_id, subject_id, version_id, digest, review_id, consent_id,
+//            decision_id, executor_id, effect_id and attempt_id, and its kind when identity-scoped
 //   checks   [{error, sql, replay?}] in precedence order; replay: also required to answer a replay
 //   effects  [{sql, rows}]: sql reads FROM ${CURRENT}; rows: the exact count when applied (a number or SQL)
 //   post     SQL conditions that must hold after the effects when the change applied
@@ -233,6 +256,9 @@ export async function protectedChange(binding, spec) {
   const s = validated(spec);
   const who = principalOf(s.by, s.scope, s.event);
   if (!who.may(s.action)) throw new TypeError('the principal may not run this action');
+  if (who.executor && s.effects.some((e) => NOT_FOR_EXECUTORS.test(e.sql))) {
+    throw new TypeError('an executor creates no effect and no executor');
+  }
   if (who.kind && s.event.kind !== undefined) throw new TypeError('a kind-scoped change records its scope kind');
   const pending = [requestKey(s.nonce), requestFingerprint({ action: s.action, principal: who.name,
     scope: who.kind ? `kind:${who.kind}` : 'identity', params: s.params })];

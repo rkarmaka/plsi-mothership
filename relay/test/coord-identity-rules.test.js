@@ -1062,7 +1062,7 @@ test('IR9 the operator runs suspension and reinstatement only, at identity scope
   assert.deepEqual({ ...ev, id: null, suspension_id: null }, { id: null, at: T0, actor: 'operator', subject: C, kind: null, role: null,
     code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: 1, tv: 1, voided: 0, project_id: null, offer_id: null, membership_id: null,
     subject_id: null, version_id: null, digest: null,
-    review_id: null, consent_id: null, decision_id: null });
+    review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
   assert.equal(get(d1, 'SELECT fingerprint FROM coord_events WHERE id = ?1', ev.id).fingerprint,
     await requestFingerprint({ action: 'suspend', principal: 'operator', scope: 'identity', params: { rid: C, reason: 'test_reason',
       gen: 0 } }));
@@ -1175,7 +1175,8 @@ test('IR10 a void count is exact: one statement over every kind, and a short, lo
 // IR11: the operator's secret
 
 test('IR11 the operator\'s secret: one constant-time check shared with the bootstrap secret, and no key material shared with any other', async () => {
-  assert.deepEqual([...COORD_SECRETS], ['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET', 'COORD_OPERATOR_SECRET']);
+  assert.deepEqual([...COORD_SECRETS], ['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET', 'COORD_OPERATOR_SECRET',
+    'COORD_EXECUTOR_SECRET']); // 008F.1 adds the executor secret (EA2)
   const op = (env, presented) => presentedRefusal(env, 'COORD_OPERATOR_SECRET', presented);
   assert.equal(await op(ENV, OS), null);
   for (const presented of [BS, RS, OS.toUpperCase(), OS.slice(1), `${OS} `, '', undefined, null, 7, 'x'.repeat(257), '\uD800']) {

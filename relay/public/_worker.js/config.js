@@ -20,11 +20,20 @@ export const LIMITS = { install: 10, professional: 30, forward: 200, ack: 60, jo
 // a withdrawal frees its place. An acceptance names every qualifying review in one list of at most
 // coord-decisions.js MAX_EVIDENCE (25) ids, so this bound keeps every version acceptable; migrations/0008 caps a
 // version at 25 current reviews, so a higher value needs a migration and a larger evidence list.
+// executor (90 days, decided 2026-12-16; 008F.1): an executor's lifetime from its creation; migrations/0009 caps it at
+// 90 days, so a longer one needs a migration. execution (008F Phase A F6; used from 008F.2): the claim lease, the attempts
+// an effect may have and the retry backoff (base doubled per attempt, up to the maximum), in seconds; migrations/0009
+// caps them at 3,600 seconds, 20 attempts and 21,600 seconds. executorsPerKind (10, decided 2026-12-17; 008F.1): the
+// active executors one kind may have, counted inside the creating transaction; a revoked or expired executor stays
+// recorded for good but holds no place. A capacity limit on live credentials, not a retention policy: nothing is ever
+// deleted.
 export const COORD = Object.freeze({
-  ttl: Object.freeze({ enrollment: 7 * DAY, role: 72 * HOUR, bootstrap: 24 * HOUR, offer: 72 * HOUR }),
+  ttl: Object.freeze({ enrollment: 7 * DAY, role: 72 * HOUR, bootstrap: 24 * HOUR, offer: 72 * HOUR,
+    executor: 90 * DAY }),
+  execution: Object.freeze({ lease: 900, attempts: 5, backoff: 60, backoffMax: 6 * HOUR }),
   recovery: 15 * 60,
   quota: Object.freeze({ enrollmentPerGrant: 10, rolePerGrant: 10, rolePerTarget: 1, bootstrapPerKind: 3,
-    operatorEnrollmentPerKind: 3, projectsPerCreator: 10 }),
+    operatorEnrollmentPerKind: 3, projectsPerCreator: 10, executorsPerKind: 10 }),
   limits: Object.freeze({ contributors: 20, reviews: 25 }),
   // The reason codes a restriction (by a kind steward) and a suspension (by the operator) may record: fixed lists
   // (D7; contents decided 2026-12-12). Policy, not schema: a list may change without a migration, but every code must

@@ -104,7 +104,7 @@ test('DC1 an independent acceptance: one event writes the evidence, then the dec
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0, actor: A, subject: null, kind: K.owned, role: 'steward',
     code_id: null, grant_id: gA, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null, project_id: p,
     offer_id: null, membership_id: null, subject_id: null, version_id: v1, digest: null, review_id: null, consent_id: null,
-    decision_id: k });
+    decision_id: k, executor_id: null, effect_id: null, attempt_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'decide',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'decide', principal: A,
       scope: `kind:${K.owned}`, params: { project_id: p, version_id: v1, outcome: 'accept', reason: '', grant_id: gA, rev: 2,

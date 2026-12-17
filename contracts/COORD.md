@@ -4,16 +4,16 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-16, 008E.4).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-17, 008F.1).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0008 (schema version 8): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration and integration (§4.1, §4.7, §4.9: a domain's menus and choices, its successor policy, its requirements of a decision and its records of a decision; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8) |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0009 (schema version 9): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), executors and their effect types, the effect-producer registry (empty), external effects, execution attempts and observations with every lifecycle rule (§4.10), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration and integration (§4.1, §4.7, §4.9: a domain's menus and choices, its successor policy, its requirements of a decision and its records of a decision; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; executor-credential verification, its minter and its actor check (§4.10); the outbox statement builder, used by no production operation (§4.10); request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8); executor creation and revocation (§4.10) |
 | Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
 | Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision; subjects, version heads, versions with their content and contributors; reviews, consents and whether each still counts, the moderation and consent revisions, the qualifying evidence and decisions), and audit reads (O13) |
-| Not implemented: kernel and services | artifact verification, current publication eligibility, publication, retraction and external withdrawal effects (008F), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
+| Not implemented: kernel and services | the execution operations (claim, report, observe, cancel, requeue: 008F.2) and every effect producer, artifact verification, current publication eligibility, publication, retraction and external withdrawal effects (008F.3, 008F.4), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
 | Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item and gates P1, P2 and P5 (§15) are open; concurrency is shown only by sequential interleaving on node:sqlite |
-| Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
+| Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET`, `COORD_OPERATOR_SECRET` and `COORD_EXECUTOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
 It finalizes the identity and authorization policies ID-1…ID-8 (decided 2026-12-06, with the final clarifications
 recorded in §17). It also records the approved
@@ -248,7 +248,7 @@ The rules:
 |---|---|---|
 | `steward` | scientific administration and decisions in scope; at `kind:` scope, also role administration (§4.3) | kind, project |
 | `reviewer` | independent review in scope | kind, project |
-| `executor` | operational only. Later, it may lease, complete and fail authorized outbox actions in scope. It never creates actions, reviews, decides or approves, and it confers no reviewer or steward power (Task 007 decision D3) | OPEN. The first slice has no executor endpoints and no Drive access |
+| `executor` | operational only (Task 007 decision D3). [008F Phase A F1, 2026-12-16] Not a role: an executor is its own principal, a `coord_executors` row created by a kind steward, with its own credential (§4.10). It claims, reports on and observes authorized effects of its kind and types (008F.2); it never creates intent, reviews, decides or approves, and confers no reviewer or steward power. `coord_roles` still refuses an executor grant | one kind and explicit effect types (§4.10); no endpoints and no Drive access yet |
 
 A Gazette project's `owner` and `member` are memberships, not roles. They manage research collaboration and confer no
 scientific authority (DOMAIN). Which operations each role unlocks beyond §4.3 is defined together with those
@@ -276,7 +276,7 @@ Nobody else issues, grants or revokes roles:
 - not reviewers or executors, who issue no role codes;
 - not project owners, who cannot appoint a reviewer or a steward, even for their own project.
 
-No executor role code is issued until the executor endpoints are specified (OPEN, §17).
+No executor role code exists: an executor is created directly by an effective steward of its kind (§4.10; O8).
 
 [POLICY, 008E.1b task approval, 2026-12-14; local since 008E.1b, `relay/README.md`] Project-scoped scientific authority:
 - a project grant is a separate record (`coord_project_roles`, migration 0006), never a kind grant, and a project is never
@@ -709,6 +709,235 @@ How a registered domain joins the shared kernel (`relay/public/_worker.js/coord-
   - current publication eligibility and publication withdrawal;
   - consent withdrawal during a restriction or suspension, and replacement consent after a historical acceptance.
   There is no generic external workflow engine: adjudication stays separate from execution.
+
+### 4.10 Executors and the transactional outbox [POLICY, 008F Phase A F1 to F6, F18 and F19 and the 008F.1 decisions (2026-12-16); local since 008F.1]
+
+The decisions and their refinements are recorded outside this repository
+(`plsi-investigations/consolidation-06/008F-phase-a-decisions.md`). Migration 0009 holds the schema of 008F.1 and
+008F.2. The operations that claim, report, observe, cancel and requeue are 008F.2's and are not built; artifact
+verification is 008F.3's and publication 008F.4's. No production operation creates an effect yet.
+
+**The executor principal (F1).**
+- An executor is a row of `coord_executors`: never a research identity, a role or a role holder. There is no executor
+  role grant or role code (`coord_roles_no_executor` stays). This amends D3's representation, keeps its substance and
+  settles O8.
+- Its id has the actor format (`r_` and 32 hex digits), because `coord_events.actor` admits nothing else without a
+  rebuild of the event table, which is not done. Research ids and executor ids share one namespace and never overlap.
+  The operations check both tables before writing (`id_collision`, for executor creation and enrollment alike). Two
+  rules refuse an executor with a research identity's id, and a research identity with an executor's.
+- Events name executors in `executor_id`:
+  - on `executor_create` and `executor_revoke`, the target;
+  - on `effect_claim`, `effect_report` and `effect_observe`, the actor itself.
+
+  Each event row therefore says by itself whether its actor is an executor, and `subject` stays research-only. An
+  executor id is never usable as a research identity: a research credential for it names no identity
+  (`unauthorized`).
+- No scientific or administrative table references `coord_executors`. The seventeen actor-bearing columns of 0002–0008
+  reference `coord_identities`, so foreign keys alone keep an executor out of every membership, ownership, authorship,
+  consent, review, decision, grant, code, restriction and suspension. That deployed D1 enforces them is P1 (§15).
+
+**Credential and lifecycle (F1, F3).**
+
+```
+Authorization: Bearer plsx1.<b64url(xid:tv)>.<b64url(sig)>
+sig = HMAC-SHA256(COORD_EXECUTOR_SECRET, "v1x:" + xid + ":" + tv)
+```
+
+- **Separation.** Its own prefix, signing domain and secret (`executor-auth.js`).
+  - `COORD_EXECUTOR_SECRET` is a COORD secret (§3.3): 32 to 64 bytes as lowercase hex. It shares no key material with
+    the research, bootstrap or operator secret or any WIRE secret, in any reading; a reuse disables both.
+  - One spelling: unpadded base64url that encodes back exactly, compared in constant time.
+  - A research credential is refused where an executor's is required, and an executor credential where a research
+    one is. Neither module imports the other, and each check accepts only its own branded objects.
+- **Version.** `tv` is always 1: rotation is by replacement.
+- **The check.** Inside every executor change (`executorCheck()`): the executor exists, its stored version is the
+  credential's, it is of the change's kind, it is not revoked, and `now < expires_at` on the service clock.
+  Refusals, in order: `unauthorized`, `credential_outdated`, `executor_revoked`, `executor_expired`, `executor_scope`.
+- **Issuance.**
+  - `executor_create`, by an effective steward of the kind, through their exact steward grant. It names a label
+    (`[a-z0-9_-]{3,32}`, unique in the kind for good, never a credential) and a non-empty list of effect types.
+  - The credential is minted before the change and answered once, by the change that created the executor.
+  - The identical request after a commit answers the executor's id, never the credential, and only while the caller
+    is still a steward.
+  - There is no recovery: a lost or exposed credential is revoked and replaced. A steward whose creation response was
+    lost sends the identical request again, learns the executor's id (never its credential), revokes that executor and
+    creates a replacement under a new name; the replacement has a new id and a new credential.
+- **Expiry.** 90 days from creation (decided 2026-12-16; `COORD.ttl.executor`). 0009 caps it, so a longer lifetime
+  needs a migration. Renewal is by replacement: create, install, revoke the old one.
+- **Quota.** At most 10 active executors per kind (decided 2026-12-17; `COORD.quota.executorsPerKind`), counted inside
+  the creating transaction: the guard refuses `executor_quota` (after `not_steward`, before `name_taken`) and a
+  post-condition checks the count again before commit. Active means neither revoked nor expired by the service clock,
+  so a revocation or an expiry frees a place. A replay of a committed creation is answered whatever the count and
+  takes no place. Different kinds count apart. It is a capacity limit on live credentials, not a retention policy:
+  a revoked or expired executor keeps its row, its name and its history for good, and nothing is deleted. As with the
+  other quotas there is no database rule. Endpoint throttling and storage-abuse limits remain separate requirements.
+- **Revocation.** `executor_revoke`, by any effective steward of the kind, naming the exact executor. It is final and
+  also allowed after expiry. An executor survives the end of its creator's grant.
+- **Revoked and expired executors with outstanding attempts.** Revocation and expiry end an executor's actions and
+  nothing else:
+  - It can no longer claim, report or observe: its credential is refused (`executor_revoked`, `executor_expired`) and
+    the database refuses any event it would act in.
+  - Its executor row, attempts, observations and events stay, and its attempts keep it as their executor.
+  - Neither moves an effect nor closes an attempt. A revocation therefore never establishes that an external operation
+    failed: an attempt left open stays open, and its effect stays `claimed`, until the lease ends.
+  - After the lease, an observation by a live executor of the kind holding the effect's type closes the attempt as
+    `lapsed` and records what it found (observe-first). An `unknown` effect is reconciled the same way. The observer
+    need not be the attempt's executor, and its observation is recorded as its own.
+  - A replacement has a new immutable id and never acts as the earlier executor: it cannot report the earlier
+    attempt (only an attempt's own executor reports it), name the earlier executor in `executor_id`, or reassign an
+    attempt. No steward cancels a `claimed` or `unknown` effect.
+  - 0009 checks an executor's expiry at the claim, not over the lease, so a lease may end after its executor expires;
+    such an attempt is resolved like a crashed executor's. Whether 008F.2's claim shortens or refuses such a lease is
+    its decision (§4.10, requirements carried forward).
+- **Emergency and restoration.**
+  - The operator rotates `COORD_EXECUTOR_SECRET`. Every executor credential then fails at once, and executors are
+    re-created.
+  - Rotating the secret does not stop a provider operation already in progress.
+  - The deployment-level execution hold (F17) comes with 008F.2.
+  - There is no operator action on executors or effects. The operator keeps suspension, reinstatement, the hold and
+    secret rotation. A blocked effect is resolved by a steward of its kind; operator review is out of band.
+- **Storage.** The credential lives only in the executor host's environment. It is never in Drive, a bot, a log, a
+  repository, an event or an effect, and nothing stores it.
+- **Residual trust.** Until it is revoked or expires, a stolen credential can claim, report on and observe effects of
+  its kind and types (008F.2). It can never create intent, change scientific records or reach another kind.
+
+**Authority (F2).**
+
+| Action | Executor | Research identity | Bootstrap, enrollment, operator |
+|---|---|---|---|
+| `effect_claim`, `effect_report`, `effect_observe` (008F.2) | its own kind and types only | never | never |
+| `executor_create`, `executor_revoke`, `effect_cancel`, `effect_requeue` | never | an effective steward of the kind | never |
+| every other action | never | as before | as before |
+
+Each layer enforces this on its own:
+- **The runner** (`coord-op.js`). An executor principal runs its three actions and nothing else, and no other
+  principal runs them; a mismatch is refused before any store call. An executor's change never inserts into
+  `coord_effects`, `coord_effect_producers`, `coord_executors` or `coord_executor_types`. Its fingerprint principal is
+  `executor:<id>`, so its request never matches a research identity's.
+- **The database** (0009):
+  - `coord_events_execution_shape`: the actor is a live, unexpired executor of the event's kind exactly for the three
+    executor actions, for every action present and future;
+  - attempts and observations come from an executor of the effect's kind holding its type;
+  - a steward action changes an effect only under an effective steward grant of the effect's kind;
+  - an executor is created and revoked only under one too.
+
+**The outbox (F4, F5).**
+- An effect (`f_`, `coord_effects`) is durable, authorized intent that one exact external operation take place. It is
+  never execution.
+- **Types.** Four, in a fixed kernel list: `artifact_snapshot`, `projection_sync`, `snapshot_share`,
+  `snapshot_unshare`. A domain adds none. `snapshot_share` and `snapshot_unshare` are refused until 0011 gives them
+  their publication and verification scope.
+- **Scope.**
+  - `artifact_snapshot`: the kind, project, subject and version, and one declared reference (its name). Its locator,
+    expected digest, size and media type are copied from the version's stored content; only `drive:file/<id>` locators
+    are admitted (F7).
+  - `projection_sync`: the kind only.
+- **Nothing from outside.** No request field, domain choice or executor report becomes a parameter. No effect holds a
+  provider command, code, SQL, URL, credential, secret or email address.
+- **Identity.** A random id from the platform CSPRNG, immutable, and the effect's stable internal idempotency
+  identity across every attempt. It is not assumed to be a provider's native idempotency key.
+- **Producers.** `coord_effect_producers (type, action)`, a registry filled only by reviewed migrations, says which
+  actions may create which types. 0009 registers none, so no production change creates an effect.
+- **Atomic with its cause.** A producer adds one outbox statement (`outbox()`, `coord-effects.js`) to its own protected
+  change. That statement is one `INSERT … SELECT` reading this attempt's event, whatever the number of effects. The
+  producer also adds:
+  - its exact count assertion;
+  - the `id_collision` check;
+  - post-conditions, before commit: the event's effects are exactly one intended set. Their number equals the count;
+    every id comes from this draw; each is pending and never attempted; and each intended effect is present once,
+    with its exact id (a snapshot the id drawn at its reference's position, the sync its own), type, producing event,
+    kind, project, subject, version and copied parameters.
+
+  A refused, failed or aborted change leaves no effect and no event. A committed one cannot lose its effects, and a
+  replay writes none. Every defective statement within these conditions aborts the whole change: a missing effect, an
+  extra one, one for another event, a same-count substitution, a wrong or swapped id, a wrong type, scope, declaration
+  or locator (EF5, EF12, each shown at its own condition).
+- **Composition.** One producing change has exactly one outbox result. All the types it authorizes, and any number of
+  effects, go into that result's one statement under one set of conditions. A second independent result in the same
+  change would contradict the first's conditions (each says the change's effects are exactly its own), so such a
+  change aborts whole: it fails closed. There is no second exact-set authority in a change.
+- **Database rules on insertion.** An effect:
+  - starts pending, never attempted, claimable from its creation;
+  - names a registered producer's event, of its kind, at its time, and for a version also that event's version and
+    project;
+  - is never created by an executor's event;
+  - is unique per producing event, type and target.
+
+**Lifecycle (F6).** The 0009 rules bind 008F.2's operations in advance:
+
+| From | Event | To | Conditions (database) |
+|---|---|---|---|
+| `pending` | `effect_claim` | `claimed` | by an executor in scope, once `not_before` has passed; one new attempt numbered `attempts + 1`, open, its lease at most 3,600 s |
+| `pending` | `effect_claim` (inapplicable) | `cancelled` (`inapplicable`) | no attempt; applicability is the kernel's condition (008F.2 onwards) |
+| `claimed` | `effect_report` | `done`, `unknown`, `failed` (the failure code), or `pending` (a backoff of at most 6 h) | only after the effect's current attempt was closed by this report, by its own executor |
+| `claimed` (lease expired), `unknown` | `effect_observe` | `done` (present), `pending` or `failed` (`attempts_exhausted`) (absent), `blocked` (conflict, duplicate, drift) | the current attempt lapsed by this observation at or after its expiry, or already closed `unknown`; never claimed again before |
+| `done` | `effect_observe` | `pending` | drift or absence of `projection_sync`, `snapshot_share` or `snapshot_unshare` only |
+| `pending`, `blocked` | `effect_cancel` | `cancelled` (`cancelled`) | an effective steward of the effect's kind |
+| `blocked` | `effect_requeue` | `pending` | an effective steward of the effect's kind; claimable at once |
+
+- **Every change.** Exactly one transition, by a new event naming the effect, at that event's time. Scope and
+  parameters never change. Nothing is deleted, and nothing leaves `done`, `failed` or `cancelled` but the drift
+  reopening.
+- **Attempts** (`a_`, one per claim). The claim fields (executor, claim event, claim time, lease expiry) are fixed. The
+  result fields (outcome, failure code, external reference, closing event) are set once. At most one attempt per
+  effect is open, and at most 20 attempts per effect exist.
+- **Fencing.** Only the effect's current attempt closes, by its own executor's report or by an observation after its
+  lease. A stale attempt never acknowledges or moves its replacement.
+- **Observations.** Append-only records of what an executor found. Each names the effect's current attempt or none.
+- **Leases.** A lease controls database ownership only; it does not prove that an external operation stopped.
+- **Unknown outcomes.** Reconciled by observation before any retry. Retries are bounded. Exactly-once execution across
+  D1 and a provider is not claimed.
+
+**Statements (F18).** The limit stays 16. An outbox statement costs 2 (the statement and its count) whatever the number
+of effects; its conditions join the change's one post-condition statement.
+- **Committed in the tests** (node:sqlite, labelled synthetic producers): executor creation 7 and revocation 5; the
+  runner-only producer 5 (one effect); a version creation with its outbox 11 (version creation's 9 + 2; up to 25
+  snapshots and the sync); the maximal decision (a syn_lab acceptance, 11) with its outbox 13, writing one effect, the
+  sync. No decision in schema 9 can write a snapshot: syn_lab allows no artifact, and 0008 accepts no artifact-bearing
+  version until 008F.3. Each of these is undone whole by a failure between any two of its statements.
+- **A budget experiment, not the contract:** the same decision with one outbox result written as two counted
+  statements (11 + 2 + 2 = 15, one set of conditions) also commits and is undone at each statement; a third would make
+  17 and is refused before the store.
+- **Calculated, not shown:** an artifact-bearing acceptance is planned at 13 (008F.3); with an outbox statement it
+  would be 15.
+- Worst-case publication invalidation and corrective-effect fanout are to be tested with 008F.4.
+
+**Trusted code and the database.**
+- **The database stands on its own** for:
+  - the principal partition and executor liveness, kind and expiry;
+  - the id namespace;
+  - executor authority, scope and the type seal;
+  - effect provenance, scope and parameters, and the locator class;
+  - every transition and attempt rule, and the caps (90-day lifetime, 20 attempts, one-hour lease, six-hour backoff).
+- **The runner's assertions, before commit** (trusted code, independent of the operation's statements): the outbox's
+  exact intended set; an executor's exact expiry and exact type set; the active-executor quota.
+- **Trusted operation code alone ensures:**
+  - an executor's exact expiry below the 90-day cap, and its exact type set: the database knows the cap, the fixed
+    type list and the declared count, never the intended expiry or set (EX7 shows a defect committing with the
+    post-condition removed);
+  - the active-executor quota (no database rule);
+  - that an outbox statement and its count come from one `outbox()` result: an extra effect for another producing
+    event, with the count raised to match, is outside every condition (EF12, labelled);
+  - the refusal codes and their precedence.
+
+  A defective statement that the post-conditions would catch commits if the post-conditions are also removed. These
+  are integrity rules for application SQL, not an authorization boundary (§11), and nothing here protects against
+  malicious trusted code that removes both a guard and its assertions.
+
+**Requirements carried forward.** Each later stage meets these.
+- **008F.2.** The claim, report, observe, cancel and requeue operations on the 0009 rules, without a new migration;
+  the execution hold; retry classes and backoff; observe-first resolution, including the attempts left open by a
+  revoked or expired executor; whether a claim's lease may outlast its executor's expiry; the executor's authorized
+  reads and the stewards' execution report (open attempts of revoked or expired executors, `unknown` and `blocked`
+  effects); synthetic provider adapters; lost-response and race tests for each operation.
+- **008F.3.** The artifact-scope authorization of a source file before any read, snapshots of the exact bytes hashed,
+  reviews bound to exact verification evidence, and the forward replacement of `coord_decisions_artifacts`.
+- **008F.4.** Publication records, atomic withdrawal with corrective intent, F14, F15, monotonic generations and a
+  platform-verified guard against stale pointer updates.
+- **Restore (F17).** The runbook stops claims, quiesces executors, accounts for in-flight provider operations and
+  rotates executor credentials. It reconciles effects and publications against trusted evidence, recovers consent
+  withdrawals made after the restore point, and needs explicit authorization to resume. Affected publications fail
+  closed when that consent history cannot be reconstructed.
 
 ## 5. Last-steward protection (ID-2) [POLICY]
 
@@ -1146,8 +1375,8 @@ the change: both commit, or neither does.
 |---|---|
 | event id | `e_` and 32 lowercase hex digits, from 16 random bytes (D10) |
 | at | the service timestamp |
-| actor | the research id, or an explicit `bootstrap` or `operator` marker |
-| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b); `subject_create`, `version_create` (0007, 008E.2); `review`, `review_supersede`, `review_withdraw`, `consent_grant`, `consent_withdraw`, `decide` (0008, 008E.3) |
+| actor | the research id, or an explicit `bootstrap` or `operator` marker, or an executor's id (`r_` format, a `coord_executors` row; 0009), which the event also names in `executor_id` |
+| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b); `subject_create`, `version_create` (0007, 008E.2); `review`, `review_supersede`, `review_withdraw`, `consent_grant`, `consent_withdraw`, `decide` (0008, 008E.3); `executor_create`, `executor_revoke`, `effect_claim`, `effect_report`, `effect_observe`, `effect_cancel`, `effect_requeue` (0009, 008F.1; the last five are operated from 008F.2) |
 | target | the affected research id, code id or scope |
 | scope | `kind:<k>` or `project:<id>`; none for an event that concerns a whole identity |
 | detail | the minimal transition: role and scope, old and new credential version, code type and code id |
@@ -1548,6 +1777,11 @@ No external resource or live test is authorized by this contract.
 | P4: Turnstile | no longer needed for enrollment while enrollment is closed; kept for the Gazette confirmation page (DOMAIN) and for any future open enrollment |
 | P8: Drive permissions, copies and withdrawal | Gazette membership, snapshots and reconciliation (DOMAIN) |
 | P16: the Mother's routine drains the outbox | executor latency (later) |
+| P1 (008F.1 items): foreign keys enforced on every insert and update; `coord_events_execution_shape` and the 0009 rules; multi-row `INSERT … SELECT … UNION ALL` outbox statements with `json_each` over stored content and their `changes()`; `plsx1` verification on workerd (WebCrypto HMAC, constant-time comparison) and the secret separation of `COORD_EXECUTOR_SECRET` | relying on the executor isolation and the outbox in production (§4.10) |
+| P2 (008F.1 item): concurrent executor creations never exceed the active quota (the guard's count and the insert in one batch transaction) | the executor quota (§4.10) |
+| P2 (008F.2 items): concurrent claims of one effect commit at most one; one open attempt per effect under concurrency | execution (§4.10) |
+| P8, P9 (008F.3, 008F.4 items): Drive tagging and lookup, snapshot protection, share and unshare by permission id; KV puts, pointer propagation, no conditional writes assumed | adapters (§4.10) |
+| Restore rehearsal under the execution hold | production activation of execution (§4.10, F17) |
 | P0: production Gazette state (read-only) | Gazette migration; needs separate authorization |
 | canon-v1 on workerd or deployed Workers | the first route that uses canon-v1 (§13) |
 
@@ -1687,7 +1921,7 @@ No open item blocks the local storage adapter (SA). Its production use still nee
 | O5 | whether enrollment redemption re-verifies the issuer's authority | **Decided (D4):** yes, through the issuing grant (§8.2) | — | — |
 | O6 | an enrollment request carrying an invalid or stale credential | **Decided (D6):** any Authorization header is refused, unvalidated (§8.2) | — | — |
 | O7 | a role code for a role already held, or for a restricted or suspended redeemer | **Decided (D4):** refused without spending the code (§4.5) | — | — |
-| O8 | who grants the executor role, and the executor endpoints | kind stewards, decided with the executor endpoints | none of the above (the executor endpoints only) | the executor proposal |
+| O8 | who grants the executor role, and the executor endpoints | **Decided (008F Phase A F1–F3, 2026-12-16):** no role; an effective kind steward creates an executor directly, and any revokes it (§4.10). The executor endpoints stay OPEN | PA | the endpoint proposals |
 | O9 | which operations a restriction covers, the form of its reason, and its duration | **Decided (D7):** every kind-scoped read and change in the kind (§3.2); a reason code from a fixed list (the lists decided 2026-12-12, §3.2); in force until lifted. Restricting and lifting are 008D, local since 008D.2 | — | — |
 | O10 | the operator's mechanism for suspension and reinstatement, and the separately authorized and reviewed recovery procedure | **Mechanism decided (L7, §9.1):** the `OPERATOR` principal and `COORD_OPERATOR_SECRET`, in place since 008D.1; suspension and reinstatement local since 008D.2, on no route. The runbook is still required: authorization and its record, the checks before acting, when the secret is set and removed, finding a suspension's id, and the compromised-credential limitation (L11) | PA | before production activation |
 | O11 | the §9.4 replay mechanism: authentication, storage, eligibility conditions (including how restrictions in one kind interact with credential operations on a whole identity) and refusal codes | **Decided for enrollment (D3) and for rotation (L8, L9, L13, L16, 2026-12-12; refined 2026-12-13; §9.4).** Both built locally (008C.2, 008D.3), on no route | — | — |
@@ -1990,3 +2224,18 @@ repository (`plsi-investigations/consolidation-06/008E-phase-a-decisions.md`, §
 | Recorded limitations: confinement, not a sandbox (domain migrations are trusted); domain policy has no database rule of its own; a missing record table fails closed as `outcome_unknown`; under `deny` the same content may still start a new subject; the same-second ordering of uncounted consent withdrawals (deferred audit hardening, no global sequence) | §4.9, §4.8 |
 | Approved at the final review (2026-12-16): all six choices taken in the task; no migration; no production domain; at most two records per decision; synthetic domain tables as test fixtures only; declarative, trusted, static integration; architectural confinement rather than a sandbox | §4.9 |
 | Final review correction: each domain requirement and the `deny` policy also as an independent post-condition of what was stored, in the existing post-condition statement (no statement added: decisions 7, 9, 11; versions 9); a guard that omits one aborts before commit; omitting both rests on the trusted operation; the review list for production domain migrations | §4.9, §4.7 |
+
+**Decisions for 008F.1 (008F Phase A approval with refinements, 2026-12-16).** The record is kept outside this
+repository (`plsi-investigations/consolidation-06/008F-phase-a-decisions.md`).
+
+| Decision | Recorded in |
+|---|---|
+| Approved: the 008F sequence (008F.1 to 008F.4) and the three forward migrations 0009 to 0011, 0009 shared by 008F.1 and 008F.2; F1–F19 as directions, refined in the record; only 008F.1 authorized | §4.10 |
+| An executor is a separate principal (`coord_executors`), with `plsx1` credentials under `COORD_EXECUTOR_SECRET`, one kind and explicit effect types; `r_` ids kept disjoint from research ids in both directions; an `executor_id` event column | §4.10 |
+| Executor credentials expire 90 days after creation (capped by 0009); rotation and recovery by replacement; revocation by any effective kind steward; no operator action on executors or effects | §4.10 |
+| One attempt record per claim, with claim and result fields kept apart; lapsed attempts resolved by an observation | §4.10 |
+| 0009 refinements: per-type target uniqueness and `observed_rev` move to 0010 and 0011; `snapshot_share` and `snapshot_unshare` staged until 0011; effects keep their latest transition; no effect from an executor's event; only `drive:file/<id>` locators; producers from a registry filled by migrations, empty in 0009 | §4.10 |
+| The effect id is the internal idempotency identity, not assumed to be a native provider key; unknown outcomes reconciled before retry; no exactly-once claim | §4.10 |
+| Approved at the final review (2026-12-17): the six choices taken in the task; separate executor identity and credential authority; `plsx1`; a fixed 90-day lifetime; replacement, never in-place rotation; no credential recovery; the exact creator steward grant recorded; executors surviving their creator's grant; cross-table id uniqueness; the `executor_id` event column; the credential disclosed only on creation; an empty production producer registry; the complete 0009 lifecycle schema; share and unshare deferred to 0011 | §4.10 |
+| At most 10 active executors per kind (decided 2026-12-17), in the creating transaction; revoked and expired executors stay recorded and hold no place | §4.10 |
+| Final review correction: a snapshot effect is bound to the id drawn at its reference's position (it was bound to the drawn set only), in the existing post-condition statement; one outbox result per producing change | §4.10 |

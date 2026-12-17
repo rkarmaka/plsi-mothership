@@ -26,12 +26,12 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord.js` | `GET /coord/info` and a JSON 404 for any other `/coord/*` path (COORD §2) |
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11); the one bound-value exemption, `contentValue()`, for a version's content (008E.2) |
 | `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard, the minter for enrollment, `successorMinter()` for rotation and its recovery (it mints only under the key that authenticated the credential), and `credentialOf()` for rotation recovery alone; no route uses it yet |
-| `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET` and `COORD_OPERATOR_SECRET`, their format and that they share no key material; the one constant-time check of a presented secret |
-| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_`, `m_`, `o_`, `v_`, `w_`, `n_` and `k_` ids |
+| `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET`, `COORD_OPERATOR_SECRET` and `COORD_EXECUTOR_SECRET` (008F.1), their format and that they share no key material; the one constant-time check of a presented secret |
+| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_`, `m_`, `o_`, `v_`, `w_`, `n_`, `k_`, `f_` and `a_` ids (executors draw `r_` ids) |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
 | `coord-authority.js` | SQL conditions for guards and post-conditions: role held, grant effective, last steward over `coord_effective_roles` (COORD §4.4, §5); a live restriction; the expected prior state of a lifecycle change (008D.1) |
 | `coord-voids.js` | the codes a restriction, suspension or permanent revocation voids, read from migration 0004's one definition: the guard's count, the effect, the post-condition and the redemption check (008D.1); no route uses it yet |
-| `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1); `answered()`: an operation's internal result and its external answer; no route uses it yet |
+| `coord-op.js` | `protectedChange()`: one protected change as one guarded batch with its audit event (COORD §10.1), for research, executor (008F.1), bootstrap, enrollment and operator principals; `answered()`: an operation's internal result and its external answer; no route uses it yet |
 | `coord-bootstrap.js` | the bootstrap secret check and mode B redemption (COORD §6); no route uses it yet |
 | `coord-issue.js` | issuing and cancelling enrollment, bootstrap and kind role codes, by the operator or a kind steward (COORD §4.3, §8); the shared `issue()` that project role codes use too; no route uses it yet |
 | `coord-enroll.js` | enrollment and its commit-reveal recovery (COORD §8.2, §9.4); no route uses it yet |
@@ -51,6 +51,9 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-reviews.js` | independent reviews of an exact version (008E.3): `reviewVersion`, `supersedeReview`, `withdrawReview`; no route uses it yet |
 | `coord-consent.js` | exact-version scientific consent (008E.3): `grantConsent`, `withdrawConsent`; no route uses it yet |
 | `coord-decisions.js` | the one final scientific adjudication of an exact version (008E.3), with the domain's requirements (in the guard and before commit) and its records of the decision in the same batch (008E.4): `decideVersion`; no route uses it yet |
+| `executor-auth.js` | executor credentials (008F.1, COORD §4.10): the `plsx1` check, the minter, the actor check for a guard and its refusal precedence; it and `research-auth.js` import nothing from each other; no route uses it yet |
+| `coord-executors.js` | executor creation and revocation by a kind's stewards (008F.1): `createExecutor`, `revokeExecutor`; no route uses it yet |
+| `coord-effects.js` | the transactional outbox (008F.1): the fixed effect types and `outbox()`, the one statement a producing change adds; no production operation calls it |
 
 ## Parking and forwarding
 
@@ -93,6 +96,11 @@ codes only.
 COORD or WIRE secret, either way round, or each one involved answers `coord_not_configured`. It authenticates suspension
 and reinstatement only (`OPERATOR`, below), never a role, code, credential operation or read. It is set only for an
 authorized intervention and removed afterwards, under the runbook (O10).
+
+`COORD_EXECUTOR_SECRET` (executor credentials, COORD §4.10, 008F.1) is set in no environment. Only `executor-auth.js`
+reads it, and no route reaches it. Same format and same rule: it shares no key material with any other COORD or WIRE
+secret, either way round, or executor authentication answers `coord_not_configured`. Rotating it invalidates every
+executor credential at once; executors are then re-created. It never signs a research credential.
 
 ## Coordination store
 
@@ -2357,6 +2365,131 @@ For 008F:
 No generic external workflow engine: scientific adjudication stays separate from external execution, and a decision
 remains a record of intent. 008E.4 creates nothing 008F has to undo: a record is internal state of a domain, never an external effect, and no
 domain may declare one.
+
+## Executors and the transactional outbox (008F.1)
+
+The independent executor principal and the transactional outbox of 008F Phase A (approved with refinements on
+2026-12-16; the record is kept outside this repository, `plsi-investigations/consolidation-06/008F-phase-a-decisions.md`).
+The contract is COORD §4.10.
+- **New:** migration 0009 (schema version 9) and three modules, `executor-auth.js`, `coord-executors.js` and
+  `coord-effects.js`.
+- **Narrow changes:**
+  - `coord-op.js`: the executor principal, three event fields, and its assertion builders exported for the tests;
+  - `coord-keys.js`: the executor secret;
+  - `coord-ids.js`: `f_` and `a_` ids;
+  - `coord-codes.js`: the fingerprint principal `executor:<id>`;
+  - `coord-enroll.js`: `id_collision` also against executor ids;
+  - `config.js`: the executor lifetime, the active-executor quota and the execution values used from 008F.2.
+- **Not here:** routes, endpoints, bindings, secret values, dependencies, WIRE changes and production effect
+  producers. Also no execution operation (claim, report, observe, cancel, requeue: 008F.2), artifact verification
+  (008F.3), publication (008F.4), provider call, or Drive or KV operation.
+
+**Executors.** An executor is a row of `coord_executors`, never a research identity or a role holder.
+- **Scope.** One initialized kind and an explicit, fixed list of effect types (a sealed `coord_executor_types` set).
+- **Id.** The actor format (`r_` and 32 hex digits), in the one namespace research ids also use, never overlapping:
+  - creation and enrollment both refuse a drawn id that is either kind's (`id_collision`);
+  - 0009 refuses an executor with an identity's id, and an identity with an executor's.
+- **Credential.** `plsx1.<b64url(xid:tv)>.<b64url(HMAC-SHA256(COORD_EXECUTOR_SECRET, "v1x:" + xid + ":" + tv))>`,
+  version 1, valid for 90 days from creation, never stored.
+- **Inside a change.** `executorCheck()` requires the executor live, at the credential's version, of the change's kind
+  and unexpired. Its refusals, in order: `unauthorized`, `credential_outdated`, `executor_revoked`,
+  `executor_expired`, `executor_scope`.
+- **The runner** lets an executor run `effect_claim`, `effect_report` and `effect_observe` only, and no other principal
+  run them. An executor's change never inserts an effect, a producer, an executor or a type.
+
+| Operation | Input (exactly) | Refusals after the form and the runner's | Answer | Statements |
+|---|---|---|---|---|
+| `createExecutor(binding, env, cred, input)` | `{kind, name, types, nonce}`: name `[a-z0-9_-]{3,32}`; types a non-empty list of distinct effect types in their fixed order | before the store: `bad_request`, `coord_not_configured` (no usable executor secret); then `not_steward` (also on a replay), `executor_quota` (10 active in the kind; not on a replay), `name_taken` (in the kind, for good), `id_collision` | `{ok, replay: false, kind, executor_id, name, types, expires_at, credential}`; a replay `{ok, replay: true, kind, executor_id}`, never the credential | 7: guard, diagnosis, executor, types (each with its count), post-conditions |
+| `revokeExecutor(binding, cred, input)` | `{kind, executor_id, nonce}` | `not_steward` (also on a replay), `executor_not_found` (none of that id in the kind), `already_revoked` | `{ok, replay, kind, executor_id}` | 5 |
+
+- **Authority.** A creator acts under their exact effective steward grant, recorded on the event and the row and
+  checked by the database. Any effective steward of the kind revokes, also after the creator's grant ended or the
+  executor expired.
+- **No recovery.** A credential whose answer was lost is never recovered: the identical request answers the executor's
+  id only; revoke that executor and create another, which gets a new id and credential (EX12).
+- **Rotation** is by replacement (create, install, revoke).
+- **Quota** (decided 2026-12-17). At most `COORD.quota.executorsPerKind` (10) active executors per kind, counted in the
+  creating transaction by the guard and again by a post-condition. Revoked or expired executors stay recorded and hold
+  no place; a replay takes none; kinds count apart. A capacity limit on live credentials, not a retention policy;
+  there is no database rule, as for the other quotas.
+- **Outstanding attempts.** Revocation and expiry move no effect and close no attempt, so they never establish that an
+  external operation failed. An attempt left open stays open until its lease ends; then an observation by any live
+  executor of the kind holding the type lapses it (observe-first), recorded as the observer's own. A replacement never
+  reports the earlier attempt, names the earlier executor or reassigns an attempt (XR14). A lease may end after its
+  executor expires (0009 checks expiry at the claim); 008F.2 decides whether its claim allows that.
+
+**The outbox.**
+- **The builder.** `outbox(types)` returns the one statement a producing change adds to its own batch: an
+  `INSERT … SELECT` over this attempt's event and the version's stored content. With it come:
+  - its exact count;
+  - an `id_collision` check;
+  - post-conditions: the event's effects are exactly one intended set: their number, ids from this draw (25 snapshot
+    ids at most in one bound list), pending, and each intended effect once, under its exact id (a snapshot the id drawn
+    at its reference's position), with its type, producing event, scope and declaration;
+  - the drawn ids.
+- **One result per change.** All the types a change authorizes go into one `outbox()` result and its one statement. Two
+  independent results in one change contradict each other's conditions, so the change aborts whole (fails closed).
+- **What it builds.** `artifact_snapshot` (one per declared reference, `drive:file/<id>` only) and `projection_sync`
+  (one per kind). `snapshot_share` and `snapshot_unshare` wait for 0011.
+- **Who may produce.** The database admits an effect only from an action registered in `coord_effect_producers`, which
+  only migrations fill. 0009 fills none, so no production operation calls `outbox()`. The tests produce effects through
+  labelled synthetic producers, in their own stores:
+  - `syn_outbox`, a test-only action run through the runner alone;
+  - `producing()`, which adds the outbox statement to a real operation's batch in the runner's own assertion form.
+
+**Migration 0009.** The precondition is exactly version 8. It adds:
+- the seven actions;
+- three event columns (`executor_id`, `effect_id`, `attempt_id`), with one creation and one revocation per executor and
+  one claim and one report per attempt;
+- the event-shape rule binding executors to their three actions, live, unexpired and of the event's kind;
+- `coord_executors`, `coord_executor_types` and `coord_effect_producers`;
+- `coord_effects`, `coord_effect_attempts` and `coord_effect_observations`, with every lifecycle rule of COORD §4.10:
+  each transition by its own event, attempt fencing, one open attempt, lapse only after the lease, the caps (20
+  attempts, one-hour lease, six-hour backoff, 90-day lifetime).
+
+Nothing earlier is replaced or dropped, and 0001–0008 are byte for byte as committed. Every table is `STRICT`, and every
+insert rule refuses a taken key before conflict resolution, so `REPLACE`, `OR IGNORE` and `ON CONFLICT` forms fail.
+
+**Statements.**
+- Executor creation is 7 and revocation 5.
+- A producer's outbox costs 2 statements whatever the number of effects.
+- Committed in the tests: the runner-only producer 5; a version with its outbox 11 (four effects in EF13); the maximal
+  decision with its one outbox statement 13 (EF13; one effect, since no schema-9 decision can carry an artifact).
+- A budget experiment, not the contract (EF4): that decision with one outbox result written as two counted statements is
+  15 of 16 and commits; a third is over the limit and nothing is sent.
+
+**Tests.** `executor-auth.test.js` (EA1–EA12), `coord-executors.test.js` (EX1–EX12), `coord-effects.test.js` (EF1–EF13)
+and `coord-execution-rules.test.js` (XR1–XR14), with the labelled synthetic support in `test/coord-execution-synthetic.js`.
+- **Credentials.** Parsing and separation, research credentials refused as executor credentials and the reverse, an
+  executor id never a research identity.
+- **Authority.** The runner's partition generated over every registered action; executor authority and revocation;
+  collisions forced in both directions, enrollment included.
+- **The outbox.** Atomic insertion, a failure at every statement position (5, 7, 11, 13 and 15 statements), lost
+  responses and replays; missing, duplicated, extra and misdirected effects, each refused by the count assertion, the
+  post-conditions and the database on its own; every defective statement of EF12 (same-count substitutions, wrong or
+  swapped ids, wrong type, scope, declaration or locator, another event's effect) shown stopping at its own statement
+  and condition, each beside a control in which it otherwise applies.
+- **Lifecycle.** Executors revoked or expired with attempts outstanding, and their replacements (XR14); the three
+  executor actions refused through a revoked or expired credential, and by the database alone (EA12); the quota (EX11).
+- **The rules.** Every 0009 rule in every insertion form, through 008F.2's batch layouts written by hand as labelled
+  raw SQL; foreign keys keeping executors out of the seventeen identity columns.
+- **Safety probes.** EF5 and EX7 print `committed (safety probe)` when a defective statement commits, which marks
+  trusted-code-only protection. EX7 and EF12 also carry labelled boundary steps that commit on purpose, to pin what
+  the database alone does not know (an executor's intended expiry and types; an extra effect for another event with
+  its count raised).
+- **Existing suites** changed mechanically only: three null event fields, version 9 (a newer version is now 10), the
+  action, secret, table and migration lists, and DX1's latest-migration pin moved to XR1. CT7 now admits the outbox
+  reading stored content (never writing it). The shared `otherForms()` builds its function form with
+  `defineProperties`, so a field named `name` works.
+
+**Evidence and limitations.**
+- Node's `node:sqlite` and WebCrypto only. Nothing ran on workerd, deployed D1, Drive or KV, and P1, P2, P5, P8, P9
+  and P16 stay open (COORD §15).
+- The database cannot tell a migration's producer registration from application SQL. The exact outbox set, an
+  executor's exact expiry below the cap and its exact type set, and the quota rest on trusted operation code (their
+  post-conditions); so does pairing an outbox statement with its own count.
+- The execution hold, leases in use, retry classes and observe-first resolution are 008F.2's.
+- Concurrent creations are shown only as serialized node:sqlite transactions; deployed D1 is P2.
 
 ## Limits
 

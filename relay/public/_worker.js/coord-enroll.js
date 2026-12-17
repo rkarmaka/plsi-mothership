@@ -72,7 +72,8 @@ const POST = Object.freeze([
 // request nonce. Refusals, in order: credential_not_allowed (any Authorization header; nothing else is read),
 // bad_request, code_invalid (malformed, of another type, unknown, closed, expired, void, or its issuer no longer
 // eligible), coord_not_configured (no usable research secret), handle_taken, commitment_reused (the commitment is
-// already on an event: one recovery nonce opens at most one recovery, migration 0004), id_collision; and the runner's
+// already on an event: one recovery nonce opens at most one recovery, migration 0004), id_collision (the drawn id is
+// a research identity's or an executor's); and the runner's
 // coord_schema_mismatch and request_reused. A handle is checked only for a valid code. Returns {internal, external}
 // (coord-op.js answered()); external: {ok, replay: false, rid, handle, credential} when this request created the
 // identity, {ok, replay: true} when the identical request committed earlier, else {ok: false, error}.
@@ -110,7 +111,9 @@ export async function enroll(binding, env, headers, input) {
       // Another event's: the diagnosis reads this check again after the guard wrote this attempt's own event.
       { error: 'commitment_reused', sql: 'NOT EXISTS (SELECT 1 FROM coord_events WHERE commitment = @commitment '
         + 'AND attempt IS NOT @attempt)' },
-      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_identities WHERE rid = @new_rid)' },
+      // The drawn id is new in the one id namespace research identities and executors share (migration 0009).
+      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_identities WHERE rid = @new_rid) '
+        + 'AND NOT EXISTS (SELECT 1 FROM coord_executors WHERE id = @new_rid)' },
     ],
     effects: EFFECTS, post: POST,
   });

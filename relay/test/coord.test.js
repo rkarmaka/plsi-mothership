@@ -40,10 +40,10 @@ test('C1 without COORD_DB every coordination path is 503 coord_not_configured; o
 
 test('C2 GET /coord/info on a migrated store: 200 with ok, coord_version and schema_version only', async () => {
   assert.equal(COORD_VERSION, 1);
-  assert.equal(SCHEMA_VERSION, 8);
+  assert.equal(SCHEMA_VERSION, 9);
   const env = fakeEnv({ COORD_DB: fakeD1() });
   for (const path of ['/coord/info', '/coord/info/']) {
-    await expectJson(await call(env, 'GET', path), 200, { ok: true, coord_version: 1, schema_version: 8 });
+    await expectJson(await call(env, 'GET', path), 200, { ok: true, coord_version: 1, schema_version: 9 });
   }
   await notAllowed(env);
 });
@@ -51,29 +51,30 @@ test('C2 GET /coord/info on a migrated store: 200 with ok, coord_version and sch
 test('C3 /coord/info reads no credential and needs no KV: every Authorization header gets the same answer', async () => {
   const env = fakeEnv({ COORD_DB: fakeD1() });
   for (const token of [installToken(), professionalToken(), ADMIN, INTAKE, 'not-a-token']) {
-    await expectJson(await call(env, 'GET', '/coord/info', { token }), 200, { ok: true, coord_version: 1, schema_version: 8 });
+    await expectJson(await call(env, 'GET', '/coord/info', { token }), 200, { ok: true, coord_version: 1, schema_version: 9 });
   }
   assert.equal(env.RELAY_KV.data.size, 0);
   const noKv = fakeEnv({ RELAY_KV: undefined, COORD_DB: fakeD1() });
-  await expectJson(await call(noKv, 'GET', '/coord/info'), 200, { ok: true, coord_version: 1, schema_version: 8 });
+  await expectJson(await call(noKv, 'GET', '/coord/info'), 200, { ok: true, coord_version: 1, schema_version: 9 });
 });
 
 test('C4 an empty, incomplete, newer or otherwise inconsistent version history is 503 coord_schema_mismatch', async () => {
   const d1 = fakeD1();
   const env = fakeEnv({ COORD_DB: d1 });
   for (const list of [[], [1], [2], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6],
-    [1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3, 4, 5, 6, 7, 8], [1, 3, 4, 5, 6, 7, 8], [8]]) {
+    [1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 3, 4, 5, 6, 7, 8, 9], [9]]) {
     versions(d1, list);
     await expectJson(await call(env, 'GET', '/coord/info'), 503, refusal('coord_schema_mismatch'));
   }
-  versions(d1, [1, 2, 3, 4, 5, 6, 7, 8]);
+  versions(d1, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.equal((await call(env, 'GET', '/coord/info')).status, 200);
 });
 
 test('C5 schemaConsistent needs exactly 1..expected, not only the highest version', () => {
   assert.ok(schemaConsistent([1], 1));
-  assert.ok(schemaConsistent([1, 2, 3, 4, 5, 6, 7, 8])); // SCHEMA_VERSION
-  assert.equal(schemaConsistent([1, 2, 3, 4, 5, 6, 7]), false); // 0008 not applied
+  assert.ok(schemaConsistent([1, 2, 3, 4, 5, 6, 7, 8, 9])); // SCHEMA_VERSION
+  assert.equal(schemaConsistent([1, 2, 3, 4, 5, 6, 7, 8]), false); // 0009 not applied
   assert.ok(schemaConsistent([1, 2, 3], 3));
   for (const [list, expected] of [[[], 1], [[2], 1], [[1, 2], 1], [[1, 1], 1], [['1'], 1], [[1.0001], 1], [[null], 1],
     [[1, 3], 3], [[2, 3], 3], [[1, 2], 3], [[1, 2, 3, 4], 3], [[3], 3], [[1, 3, 3], 3], [[0, 1, 2], 3]]) {
@@ -174,7 +175,9 @@ test('C10 migrations: 0001 onwards with no gap, the last is SCHEMA_VERSION, and 
     WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all();
   assert.deepEqual(tables.map((t) => [t.name, t.strict]),
     [['coord_actions', 1], ['coord_code_voids', 1], ['coord_codes', 1], ['coord_consents', 1],
-      ['coord_decision_evidence', 1], ['coord_decisions', 1], ['coord_events', 1], ['coord_identities', 1],
+      ['coord_decision_evidence', 1], ['coord_decisions', 1], ['coord_effect_attempts', 1],
+      ['coord_effect_observations', 1], ['coord_effect_producers', 1], ['coord_effects', 1], ['coord_events', 1],
+      ['coord_executor_types', 1], ['coord_executors', 1], ['coord_identities', 1],
       ['coord_kind_init', 1], ['coord_kind_restrictions', 1], ['coord_kinds', 1], ['coord_member_offers', 1],
       ['coord_memberships', 1], ['coord_project_roles', 1], ['coord_projects', 1], ['coord_reviews', 1], ['coord_roles', 1],
       ['coord_schema', 1], ['coord_subjects', 1], ['coord_suspensions', 1], ['coord_version_content', 1],
@@ -207,7 +210,7 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
   // coord-eligibility.js (008E.3) are off every route too.
   const operations = ['coord-bootstrap.js', 'coord-issue.js', 'coord-enroll.js', 'coord-roles.js', 'coord-restrict.js',
     'coord-revoke.js', 'coord-rotate.js', 'coord-projects.js', 'coord-membership.js', 'coord-project-roles.js',
-    'coord-subjects.js', 'coord-reviews.js', 'coord-consent.js', 'coord-decisions.js'];
+    'coord-subjects.js', 'coord-reviews.js', 'coord-consent.js', 'coord-decisions.js', 'coord-executors.js'];
   const users = ['research-auth.js', 'coord-keys.js', 'coord-op.js', ...operations];
   for (const f of readdirSync(dir).filter((x) => !users.includes(x))) {
     assert.doesNotMatch(source(f), /research-auth|RESEARCH_TOKEN_SECRET|plsr1/, f);
@@ -223,7 +226,7 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
   }
   assert.ok(reached.has('coord.js') && reached.has('coord-store.js')); // the walk follows the real graph
   for (const f of [...users, 'coord-voids.js', 'coord-authority.js', 'coord-suspend.js', 'coord-fields.js',
-    'coord-domains.js', 'coord-content.js', 'coord-eligibility.js']) {
+    'coord-domains.js', 'coord-content.js', 'coord-eligibility.js', 'executor-auth.js', 'coord-effects.js']) {
     assert.ok(!reached.has(f), f);
   }
   // The operator's secret (008D.1) is named only where it is checked and by the one module whose operations present it
@@ -243,10 +246,11 @@ test('C12 SCHEMA_EXACT, the check a protected change makes in its transaction, a
   for (const list of [[], [1], [2], [3], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6],
     [1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3], [1, 3], [5], [6], [7], [8],
     [1, 2, 4], [2, 3, 4], [1, 2, 3, 5], [2, 3, 4, 5], [1, 2, 3, 4, 6], [2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 7],
-    [2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 8], [2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 9], [2, 3, 4, 5, 6, 7, 8, 9]]) {
+    [2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 8], [2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 9], [2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [1, 2, 3, 4, 5, 6, 7, 8, 10], [2, 3, 4, 5, 6, 7, 8, 9, 10]]) {
     versions(d1, list);
     const exact = d1.raw.prepare(`SELECT ${SCHEMA_EXACT} AS ok`).get().ok;
     assert.equal(exact === 1, schemaConsistent(list), JSON.stringify(list));
-    assert.equal(exact === 1, JSON.stringify(list) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8]), JSON.stringify(list));
+    assert.equal(exact === 1, JSON.stringify(list) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9]), JSON.stringify(list));
   }
 });

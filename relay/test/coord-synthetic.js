@@ -234,7 +234,7 @@ export function otherForms(valid, extras) {
     ['a class instance', Object.assign(new (class Shaped {})(), valid)],
     ['an array', Object.assign([], valid)],
     ['a map', new Map(Object.entries(valid))],
-    ['a function', Object.assign(() => {}, valid)],
+    ['a function', Object.defineProperties(() => {}, Object.getOwnPropertyDescriptors(valid))],
     ['JSON text', JSON.stringify(valid)],
     ...[null, undefined, 7, true, [], new Date(0)].map((x) => [`input ${Array.isArray(x) ? '[]' : String(x)}`, x]),
   ];

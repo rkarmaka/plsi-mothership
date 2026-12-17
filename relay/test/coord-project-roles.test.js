@@ -40,7 +40,7 @@ const changed = (before, after) => Object.keys(after).filter((t) => JSON.stringi
 const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null });
 // The fields of a membership and (008E.2) of a scientific record, which no project role event carries.
 const NO_MEMBERSHIP = Object.freeze({ offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
-  review_id: null, consent_id: null, decision_id: null });
+  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
 
 const project = async (d1, by, kind = K.owned) => (await applied(createProject(d1, DOMAINS, await cred(by), { kind,
   nonce: nonce() }))).project_id;

@@ -210,12 +210,17 @@ test('CT6 the store exemption: one opaque value, 1 to 16,384 bytes, bound only a
 });
 
 test('CT7 sources: one module reads content and mints the value; one operation module stores it; nothing fetches', () => {
+  // 008F.1: the outbox (coord-effects.js) also names the stored content, to copy a version's declared references into
+  // its effects; it never writes it, and nothing but coord-subjects.js does.
   const dir = new URL('../public/_worker.js/', import.meta.url);
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const code = (f) => source(f).split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n'); // comments aside
   for (const f of readdirSync(dir)) {
     assert.equal(/\bcontentValue\b/.test(code(f)), ['coord-store.js', 'coord-content.js'].includes(f), f);
-    assert.equal(/coord_version_content\b/.test(code(f)), ['coord-store.js', 'coord-subjects.js'].includes(f), f);
+    assert.equal(/coord_version_content\b/.test(code(f)), ['coord-store.js', 'coord-subjects.js', 'coord-effects.js']
+      .includes(f), f);
+    assert.equal(/(INSERT\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+coord_version_content\b/i.test(code(f)),
+      f === 'coord-subjects.js', f);
     assert.equal(/MAX_CONTENT_BYTES/.test(code(f)), ['coord-store.js', 'coord-content.js'].includes(f), f);
   }
   for (const f of ['coord-content.js', 'coord-subjects.js']) {

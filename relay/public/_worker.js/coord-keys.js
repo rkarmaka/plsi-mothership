@@ -1,6 +1,7 @@
-// The COORD secrets (contracts/COORD.md §3.3, §6, §7, §9.1): RESEARCH_TOKEN_SECRET signs research credentials,
-// COORD_BOOTSTRAP_SECRET is the operator's bootstrap secret, and COORD_OPERATOR_SECRET authenticates the operator's
-// suspension and reinstatement (008D, O10), and nothing else. Each is 32 to 64 bytes as lowercase hex, from a CSPRNG
+// The COORD secrets (contracts/COORD.md §3.3, §4.10, §6, §7, §9.1): RESEARCH_TOKEN_SECRET signs research credentials,
+// COORD_BOOTSTRAP_SECRET is the operator's bootstrap secret, COORD_OPERATOR_SECRET authenticates the operator's
+// suspension and reinstatement (008D, O10), and nothing else, and COORD_EXECUTOR_SECRET signs executor credentials
+// (008F.1, executor-auth.js) and nothing else. Each is 32 to 64 bytes as lowercase hex, from a CSPRNG
 // (`openssl rand -hex 32`). Only the format is checked: the worker cannot tell whether the bytes were drawn at random.
 // None may share key material with another or with a WIRE secret, compared as HMAC uses a key (one over 64 bytes is
 // hashed, a shorter one zero-padded to 64) and in every reading of the other's text: as UTF-8, as hex and as base64.
@@ -10,9 +11,10 @@ import { b64url, enc, same, sha256Hex } from './sign.js';
 const SECRET = /^(?:[0-9a-f]{2}){32,64}$/;
 const WIRE = ['TOKEN_HMAC_SECRET', 'ADMIN_KEY', 'INTAKE_KEY', 'MOTHERSHIP_SENDER_KEY', 'TURNSTILE_SECRET_KEY'];
 export const COORD_SECRETS = Object.freeze(['RESEARCH_TOKEN_SECRET', 'COORD_BOOTSTRAP_SECRET',
-  'COORD_OPERATOR_SECRET']);
+  'COORD_OPERATOR_SECRET', 'COORD_EXECUTOR_SECRET']);
 // The secrets a caller presents as itself, each authenticating one principal of coord-op.js: the bootstrap secret and
-// the operator's. A research credential is never presented this way: it is a token signed with RESEARCH_TOKEN_SECRET.
+// the operator's. A research or executor credential is never presented this way: it is a token signed with
+// RESEARCH_TOKEN_SECRET or COORD_EXECUTOR_SECRET.
 const PRESENTED = Object.freeze(['COORD_BOOTSTRAP_SECRET', 'COORD_OPERATOR_SECRET']);
 const MAX_PRESENTED = 256; // longer than any well-formed secret (128 hex digits); longer text is refused unhashed
 

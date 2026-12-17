@@ -35,7 +35,7 @@ const refused = (error) => ({ ok: false, error });
 // The 0004 lifecycle fields and the 0005 project fields (008E.1a): null on every 008C event.
 const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
   project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
-  review_id: null, consent_id: null, decision_id: null });
+  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
 
 const b64 = (s) => Buffer.from(s).toString('base64url');
 const mac = (msg) => createHmac('sha256', Buffer.from(RS, 'hex')).update(msg).digest('base64url');
@@ -472,7 +472,7 @@ test('EN7 the identical submission after a commit says only that it committed: n
     await unchanged(d1, () => enrolling(d1, { ...req, ...changed }), refused('request_reused'));
   }
   await unchanged(d1, () => enrolling(d1, { ...req, nonce: nonce() }), refused('code_invalid')); // a new request: spent
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (9)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (10)');
   await unchanged(d1, () => enrolling(d1, req), refused('coord_schema_mismatch'));
 });
 
@@ -616,7 +616,7 @@ test('ER4 recovery fails closed: store failure, a lost read, an inexact schema, 
   for (const changed of [{ recovery: 'x' }, { handle: 'A' }, { handle: undefined }]) {
     await unchanged(d1, () => recovering(d1, { ...req, ...changed }), refused('bad_request'), 0);
   }
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (9)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (10)');
   await unchanged(d1, () => recovering(d1, req), refused('coord_schema_mismatch'));
 });
 
