@@ -207,10 +207,11 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
   // (008D.1), coord-authority.js, the operator's coord-suspend.js (008D.2), which never touches a research credential,
   // the shared strict-field check coord-fields.js (008D.3), the static domain registry coord-domains.js (008E.1a),
   // the scientific content module coord-content.js (008E.2) and the scientific eligibility conditions
-  // coord-eligibility.js (008E.3) are off every route too.
+  // coord-eligibility.js (008E.3) are off every route too. 008F.2's steward controls and reads use the actor check too.
   const operations = ['coord-bootstrap.js', 'coord-issue.js', 'coord-enroll.js', 'coord-roles.js', 'coord-restrict.js',
     'coord-revoke.js', 'coord-rotate.js', 'coord-projects.js', 'coord-membership.js', 'coord-project-roles.js',
-    'coord-subjects.js', 'coord-reviews.js', 'coord-consent.js', 'coord-decisions.js', 'coord-executors.js'];
+    'coord-subjects.js', 'coord-reviews.js', 'coord-consent.js', 'coord-decisions.js', 'coord-executors.js',
+    'coord-effect-controls.js', 'coord-effect-reads.js'];
   const users = ['research-auth.js', 'coord-keys.js', 'coord-op.js', ...operations];
   for (const f of readdirSync(dir).filter((x) => !users.includes(x))) {
     assert.doesNotMatch(source(f), /research-auth|RESEARCH_TOKEN_SECRET|plsr1/, f);
@@ -226,7 +227,8 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
   }
   assert.ok(reached.has('coord.js') && reached.has('coord-store.js')); // the walk follows the real graph
   for (const f of [...users, 'coord-voids.js', 'coord-authority.js', 'coord-suspend.js', 'coord-fields.js',
-    'coord-domains.js', 'coord-content.js', 'coord-eligibility.js', 'executor-auth.js', 'coord-effects.js']) {
+    'coord-domains.js', 'coord-content.js', 'coord-eligibility.js', 'executor-auth.js', 'coord-effects.js',
+    'coord-execution.js']) {
     assert.ok(!reached.has(f), f);
   }
   // The operator's secret (008D.1) is named only where it is checked and by the one module whose operations present it

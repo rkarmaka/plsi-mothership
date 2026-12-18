@@ -23,14 +23,20 @@ export const LIMITS = { install: 10, professional: 30, forward: 200, ack: 60, jo
 // executor (90 days, decided 2026-12-16; 008F.1): an executor's lifetime from its creation; migrations/0009 caps it at
 // 90 days, so a longer one needs a migration. execution (008F Phase A F6; used from 008F.2): the claim lease, the attempts
 // an effect may have and the retry backoff (base doubled per attempt, up to the maximum), in seconds; migrations/0009
-// caps them at 3,600 seconds, 20 attempts and 21,600 seconds. executorsPerKind (10, decided 2026-12-17; 008F.1): the
-// active executors one kind may have, counted inside the creating transaction; a revoked or expired executor stays
-// recorded for good but holds no place. A capacity limit on live credentials, not a retention policy: nothing is ever
-// deleted.
+// caps them at 3,600 seconds, 20 attempts and 21,600 seconds; a claim's lease also ends no later than its executor
+// (008F.2). retryable and terminal: the fixed failure codes an executor may report, each in one class (F6); the class
+// decides a retry, never a provider's own text; every code keeps migration 0009's format, 1 to 32 of [a-z_]. page: the
+// most items one execution read answers (decided 2026-12-17; 008F.2). executorsPerKind (10, decided 2026-12-17;
+// 008F.1): the active executors one kind may have, counted inside the creating transaction; a revoked or expired
+// executor stays recorded for good but holds no place. A capacity limit on live credentials, not a retention policy:
+// nothing is ever deleted.
 export const COORD = Object.freeze({
   ttl: Object.freeze({ enrollment: 7 * DAY, role: 72 * HOUR, bootstrap: 24 * HOUR, offer: 72 * HOUR,
     executor: 90 * DAY }),
-  execution: Object.freeze({ lease: 900, attempts: 5, backoff: 60, backoffMax: 6 * HOUR }),
+  execution: Object.freeze({ lease: 900, attempts: 5, backoff: 60, backoffMax: 6 * HOUR, page: 25,
+    retryable: Object.freeze(['provider_unavailable', 'rate_limited', 'source_inaccessible', 'snapshot_write_failed']),
+    terminal: Object.freeze(['source_missing', 'not_binary', 'too_large', 'size_mismatch', 'digest_mismatch',
+      'locator_unsupported']) }),
   recovery: 15 * 60,
   quota: Object.freeze({ enrollmentPerGrant: 10, rolePerGrant: 10, rolePerTarget: 1, bootstrapPerKind: 3,
     operatorEnrollmentPerKind: 3, projectsPerCreator: 10, executorsPerKind: 10 }),

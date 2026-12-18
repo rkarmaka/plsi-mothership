@@ -54,6 +54,9 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `executor-auth.js` | executor credentials (008F.1, COORD §4.10): the `plsx1` check, the minter, the actor check for a guard and its refusal precedence; it and `research-auth.js` import nothing from each other; no route uses it yet |
 | `coord-executors.js` | executor creation and revocation by a kind's stewards (008F.1): `createExecutor`, `revokeExecutor`; no route uses it yet |
 | `coord-effects.js` | the transactional outbox (008F.1): the fixed effect types and `outbox()`, the one statement a producing change adds; no production operation calls it |
+| `coord-execution.js` | execution (008F.2, COORD §4.11): `claimEffect`, `reportAttempt`, `observeEffect` by an executor credential, and the execution hold (`held`); no route uses it yet |
+| `coord-effect-controls.js` | a kind steward's control of effects (008F.2): `cancelEffect`, `requeueEffect`; no route uses it yet |
+| `coord-effect-reads.js` | authorized execution reads (008F.2): an executor's `listEffects` and `readEffect`, a steward's `executionReport`; no route uses them yet |
 
 ## Parking and forwarding
 
@@ -101,6 +104,12 @@ authorized intervention and removed afterwards, under the runbook (O10).
 reads it, and no route reaches it. Same format and same rule: it shares no key material with any other COORD or WIRE
 secret, either way round, or executor authentication answers `coord_not_configured`. Rotating it invalidates every
 executor credential at once; executors are then re-created. It never signs a research credential.
+
+`COORD_EXECUTION_HOLD` (the execution hold, COORD §4.11, 008F.2) is a deployment variable, unset everywhere. Any value,
+an empty one included, holds execution: no effect is claimed (claim replays included) or requeued, while reports,
+observations, cancellations and reads continue. Only its removal releases. It lives outside D1 so that it survives a
+database restore; it stops no external call already running. Only the operator sets or removes it, under the restore
+runbook.
 
 ## Coordination store
 
@@ -2416,7 +2425,7 @@ The contract is COORD §4.10.
   external operation failed. An attempt left open stays open until its lease ends; then an observation by any live
   executor of the kind holding the type lapses it (observe-first), recorded as the observer's own. A replacement never
   reports the earlier attempt, names the earlier executor or reassigns an attempt (XR14). A lease may end after its
-  executor expires (0009 checks expiry at the claim); 008F.2 decides whether its claim allows that.
+  executor expires (0009 checks expiry at the claim); 008F.2's claim shortens the lease to the executor's lifetime.
 
 **The outbox.**
 - **The builder.** `outbox(types)` returns the one statement a producing change adds to its own batch: an
@@ -2488,8 +2497,98 @@ and `coord-execution-rules.test.js` (XR1–XR14), with the labelled synthetic su
 - The database cannot tell a migration's producer registration from application SQL. The exact outbox set, an
   executor's exact expiry below the cap and its exact type set, and the quota rest on trusted operation code (their
   post-conditions); so does pairing an outbox statement with its own count.
-- The execution hold, leases in use, retry classes and observe-first resolution are 008F.2's.
+- The execution hold, leases in use, retry classes and observe-first resolution are 008F.2's (below).
 - Concurrent creations are shown only as serialized node:sqlite transactions; deployed D1 is P2.
+
+## Execution, reconciliation and steward controls (008F.2)
+
+The execution lifecycle of 008F Phase A on the committed migration 0009, with no new migration. The contract is COORD
+§4.11; the decisions of 2026-12-17 are recorded outside this repository
+(`plsi-investigations/consolidation-06/008F-phase-a-decisions.md`).
+- **New:** `coord-execution.js` (claim, report, observe; the execution hold), `coord-effect-controls.js` (a steward's
+  cancel and requeue) and `coord-effect-reads.js` (the executor's reads and the stewards' report).
+- **Narrow changes:** `config.js` (the fixed failure codes and their classes, the read page size).
+- **Not here:** routes, endpoints, bindings, secret values, dependencies, WIRE changes, producers, provider calls,
+  Drive or KV operations, artifact verification (008F.3) and publication (008F.4).
+
+| Operation | Input (exactly) | Refusals after the form and the runner's | Answer | Statements |
+|---|---|---|---|---|
+| `claimEffect(binding, env, cred, input)` (executor) | `{kind, effect_id, attempts, nonce}` | before the store `bad_request`, `execution_held`; then `effect_not_found`, `effect_unsupported`, `state_changed`, `attempts_exhausted`, `effect_not_due`, `id_collision` | `{ok, replay, kind, effect_id, state, attempt}` | 7 |
+| `reportAttempt(binding, cred, input)` (executor) | `{kind, effect_id, attempt_id, outcome, failure, external_ref, nonce}` | `effect_not_found`, `attempt_stale`, `not_attempt_owner`, `attempt_closed` | `{ok, replay, kind, effect_id, attempt_id, outcome}` | 7 |
+| `observeEffect(binding, cred, input)` (executor) | `{kind, effect_id, attempt_id, state, result, external_ref, detail, nonce}` | `effect_not_found`, `attempt_stale`, `state_changed`, `lease_active`, `observation_unsupported`, `attempts_exhausted` | `{ok, replay, kind, effect_id, attempt_id, result}` | 9 or 7 |
+| `cancelEffect(binding, cred, input)` (steward) | `{kind, effect_id, state, attempts, nonce}` | `not_steward`, `effect_not_found`, `state_changed` | `{ok, replay, kind, effect_id, state}` | 5 |
+| `requeueEffect(binding, env, cred, input)` (steward) | `{kind, effect_id, attempts, nonce}` | before the store `bad_request`, `execution_held`; then `not_steward`, `effect_not_found`, `state_changed`, `attempts_exhausted` | `{ok, replay, kind, effect_id, state}` | 5 |
+| `listEffects`, `readEffect` (executor); `executionReport` (steward) | `{kind, view}`; `{kind, effect_id}`; `{kind}` | `coord_schema_mismatch`, the credential's refusals; `effect_not_found`; `not_steward` | at most 25 items and `more` | 2, 2, 3 reads |
+
+- **Claims.** The exact pending effect and its expected attempt count; due, under 5 attempts, of an executable type.
+  One random immutable attempt, numbered next, open; the lease ends at the earlier of 900 s and the executor's own
+  expiry, checked exactly before commit. An `artifact_snapshot` no longer its subject's undecided head is cancelled
+  (`inapplicable`) by the claim, with no attempt. A claimed effect is never claimed again: an ended lease is resolved
+  by an observation first.
+- **A claim's answer is history, not authority.** Fresh or replayed, it acknowledges the committed claim (its attempt
+  and the lease written then); `state` is what that claim set, not the effect's state now. A replay in any later state
+  writes nothing: no lease extended, no attempt started, reassigned or reopened, no attempt consumed. Before any
+  external call an executor confirms current authority: the identical claim again (the hold and its credential), then
+  a fresh `readEffect` (claimed, this attempt current, `mine`, open, lease running). The check narrows the race; it
+  does not remove it. The tests' synthetic executor (`authority`, `guardedExecute`) does exactly this.
+- **Reports.** Only the caller's own current, open attempt. `succeeded` is done, `unknown` stays unknown until
+  observed, `failed` carries one fixed code: retryable codes retry after 60, 120, 240 and 480 s, terminal codes and the
+  fifth failure fail the effect. A late report is accepted until an observation lapses the attempt: it records a
+  result the executor already has, from a call begun under its lease, and never starts work; a revoked or expired
+  executor reports nothing. A report and an observation racing for one attempt: the first to commit is the one
+  transition.
+- **Attempt bounds.** The application's 5 (`COORD.execution.attempts`) under 0009's structural 20. Only a claim raises
+  the count; a retry, an absence after a lapse or an unknown outcome, a requeue and a drift reopening keep it, and at
+  the fifth attempt each ends or is refused. A long-lived `projection_sync` would exhaust its effect: 008F.4's
+  coalescing and generations must budget per generation.
+- **Observations.** The current attempt and the expected state. A lapsed lease or an unknown outcome resolves to done
+  (present), pending or `attempts_exhausted` (absent), or blocked (conflict, duplicate, drift); a done
+  `projection_sync` found absent or drifted is pending again at once. No `uncertain` result exists: an adapter that
+  cannot tell records nothing. Any live executor of the kind holding the type observes; the attempt keeps its executor.
+- **Steward controls.** Cancel a pending or blocked effect (never a claimed or unknown one; it undoes nothing outside);
+  requeue a blocked one at once, keeping its id, attempts and history; no requeue at the attempt limit or while held.
+- **The hold.** Claims and requeues refused before the store; reports, observations, cancellations and reads continue.
+- **Reads.** One batch, authority and rows in one transaction, each rows statement carrying the authority itself; the
+  executor's kind and types only, `mine` rather than another executor's id; the steward report with ids only. They must
+  read the primary database (P1). A fixed first page can hide later unresolved effects (never silently: `more` and the
+  counts); bounded pagination or a fair traversal is mandatory before any production endpoint, and not built here.
+
+**Tests.** `coord-execution.test.js` (XC1–XC18), `coord-reconcile.test.js` (XO1–XO18), `coord-effect-controls.test.js`
+(XS1–XS9) and `coord-effect-reads.test.js` (XV1–XV10), with the labelled support in `test/coord-execution-synthetic.js` and
+the synthetic provider adapters in `test/fake-provider.js` (a keyed provider with durable idempotency and a tagged one
+without it, with scripted faults: lost answers, refusals, timeouts, late landings, partial writes, double writes).
+- Claims, reports, observations and controls: exact rows and events, every refusal with the whole database unchanged,
+  replays and lost responses, refused acknowledgements after revocation, expiry and the hold.
+- A failure between any two statements of every layout; defective statements (missing, misnumbered or misdirected
+  attempts, another effect moved, two effects moved, another outcome, no backoff, a lease past the executor) each
+  refused before commit at its own statement, with 0009's rules and in labelled stores with them dropped (XC12, XO16,
+  XS9: there the post-conditions alone refuse a misnumbered or misdirected attempt, an attempt for an inapplicable
+  snapshot, a cancelled applicable sync, another outcome, failure code or backoff, a misrecorded observation or lapse,
+  and a defective cancellation or requeue).
+- Safety probes: a defective change that commits prints `committed (safety probe)`; a test whose rewrite no longer
+  matches the code prints `rewrite did not apply (shape)`; a defect refused at another statement than the one pinned
+  prints `(position)`. Each also fails its test, and the mutation runner classifies by these markers.
+- Reconciliation through the adapters: success with the answer lost, operations not applied, uncertain outcomes kept
+  unresolved, earlier calls landing after their lease (within and beyond the assumed in-flight time), partial,
+  duplicated and conflicting external state, outstanding attempts of revoked and expired executors.
+- The final review's checks: a committed claim replayed in every later state, and the synthetic executor's check before
+  any external call (XC15); the five-attempt limit on every route back to pending (XC16); the hold against new calls,
+  and no module that writes the environment (XC17, XC18); late reports, replacements, revocation and a report racing an
+  observation (XO17); unknown outcomes kept unresolved however long, with no steward path (XO18); a fixed page never
+  hiding silently, and each rows statement carrying its authority (XV10). Every executor loop in the reconciliation
+  tests goes through the synthetic executor's check.
+- Concurrency as serialized node:sqlite transactions only (P2 is deployed D1's).
+- `coord.test.js` C11 now lists the two new modules that use the research actor check and the one that must stay off
+  every route.
+
+**Evidence and limitations.** node:sqlite and Node WebCrypto only; nothing ran on workerd, deployed D1, Drive, KV or a
+provider. The adapters' guarantees are assumptions to verify per provider (P8): durable keys, the longest in-flight
+time, listing lag, and the executor's own fencing (no call for an attempt after its lease). The hold, the failure
+classes, the configured attempt limit and conclusive absence rest on trusted code; the exact lease and backoff rest on
+the post-conditions (the database knows only its caps). The executor's check before a call is executor code the kernel
+cannot observe. An observation is an executor's attestation: a steward who kept an executor credential it created could
+attest through it (attributable to that executor and its creator, not prevented); executor credential custody is a
+production requirement.
 
 ## Limits
 
