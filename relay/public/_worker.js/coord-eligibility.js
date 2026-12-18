@@ -13,6 +13,11 @@
 // effective for its role and covers the project (coord_project_authority: the holder active and unrestricted in the
 // kind, the kind initialized, the grant live). Another grant of the same identity never stands in for it. Independence
 // and quorum count distinct research identities, never grants or authority rows.
+// Artifacts (008F.3, F8, F9; decided 2026-12-17): a version's current verification set is one current (never
+// invalidated) verification per declared reference (migration 0010). A review of a version that declares artifacts
+// qualifies only while the verifications it bound are exactly that set; once one is invalidated and replaced, the
+// review stays as history and qualifies again only through a supersession binding the new set (a reaffirmation),
+// whatever digest the replacement snapshot has.
 import { restrictedIn } from './coord-authority.js';
 
 const EXPR = /^(@[a-z_][a-z0-9_]*|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)$/;
@@ -28,6 +33,26 @@ export const versionOf = (version) => `LEFT JOIN coord_versions AS v ON v.id = $
 // v is the head of its subject, and v has no decision yet.
 export const HEAD = 'NOT EXISTS (SELECT 1 FROM coord_versions AS hl WHERE hl.subject_id = v.subject_id AND hl.n > v.n)';
 export const UNDECIDED = 'NOT EXISTS (SELECT 1 FROM coord_decisions AS hd WHERE hd.version_id = v.id)';
+
+// The named list (bound JSON of ids) equals the set a SELECT of ids gives now: as many, and each named one among them
+// (both distinct).
+export const sameSet = (list, select) => `((SELECT count(*) FROM json_each(${list})) `
+  + `= (SELECT count(*) FROM (${select})) `
+  + `AND NOT EXISTS (SELECT 1 FROM json_each(${list}) AS j WHERE j.value NOT IN (SELECT id FROM (${select}))))`;
+
+// (008F.3) The current verifications of a version: a SELECT of their ids and reference names, at most one per name.
+export const currentVerifications = (version) => 'SELECT h.id AS id, h.artifact AS artifact '
+  + `FROM coord_artifact_verifications AS h WHERE h.version_id = ${expr(version)} AND h.invalidated_at IS NULL`;
+// Every reference v declares has its current verification (always so of a version declaring none).
+export const VERIFIED = `((SELECT count(*) FROM (${currentVerifications('v.id')})) = v.artifacts)`;
+// The verifications the review record (an expression) binds: all of them, and those still current, of v.
+const BINDS = (review) => 'FROM coord_reviews AS br JOIN coord_review_artifacts AS ba '
+  + `ON ba.review_event = br.create_event WHERE br.id = ${expr(review)}`;
+// The review binds exactly v's current verification set: as many as v declares, each still current. A review of an
+// artifact-bearing version made before 0010 binds none and never qualifies.
+export const boundToCurrent = (review) => `((SELECT count(*) ${BINDS(review)}) = v.artifacts AND (SELECT count(*) `
+  + `${BINDS(review)} AND EXISTS (SELECT 1 FROM coord_artifact_verifications AS bh WHERE bh.id = ba.verification_id `
+  + 'AND bh.version_id = v.id AND bh.invalidated_at IS NULL)) = v.artifacts)';
 
 // The kernel's exclusion of rid: the project's owner, or a contributor of any version of v's subject.
 const excluded = (rid) => `(p.owner IS ${rid} OR EXISTS (SELECT 1 FROM coord_version_contributors AS xc `
@@ -46,11 +71,12 @@ export const independent = (domain, rid) => `NOT (${[excluded(expr(rid)),
 
 // The reviews a decision by the caller (@actor_rid) counts, now (D-E10): current, 'ok', of v, by another identity than
 // the caller, independent now, through the exact grant each was made under, still effective for its role and covering
-// p. A SELECT of their ids and reviewers.
+// p, and bound to v's current verification set (008F.3). A SELECT of their ids and reviewers.
 export const qualifying = (domain) => 'SELECT q.id AS id, q.reviewer AS reviewer FROM coord_current_reviews AS q '
   + "WHERE q.version_id = v.id AND q.verdict = 'ok' AND q.reviewer IS NOT @actor_rid "
   + 'AND EXISTS (SELECT 1 FROM coord_project_authority AS qa WHERE qa.grant_id = q.grant_id AND qa.rid = q.reviewer '
-  + `AND qa.role = q.role AND qa.project_id = p.id) AND ${independent(domain, 'q.reviewer')}`;
+  + `AND qa.role = q.role AND qa.project_id = p.id) AND ${independent(domain, 'q.reviewer')} `
+  + `AND ${boundToCurrent('q.id')}`;
 
 // Whose consent to v the domain requires (decided 2026-12-16): rid is the project's owner ('owner') or a contributor of
 // v itself ('contributors'). 0 when the domain requires nobody's.

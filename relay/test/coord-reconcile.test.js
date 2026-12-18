@@ -17,6 +17,7 @@ import { A, K, T0, UNKNOWN, applied, count, cred, get, late, losing, nonce, refu
   withoutCheck } from './coord-synthetic.js';
 import { XENV, attemptOf, cancelE, claimFor, claimX, effectOf, execWorld, executor, guardedExecute, listX, observeX, readX,
   reportS, reportX, requeueE, revokeX, snapshotEffect, stopsAt, syncEffect, verdict, defective, xcred } from './coord-execution-synthetic.js';
+import { evidenceFor, liveSource, snapX } from './coord-artifact-synthetic.js';
 import { FakeProvider, adapter } from './fake-provider.js';
 import { newId } from '../public/_worker.js/coord-ids.js';
 import { COORD } from '../public/_worker.js/config.js';
@@ -122,9 +123,9 @@ test('XO3 a done projection_sync found absent or drifted is pending again at onc
   assert.deepEqual([effectOf(d1, f).state, effectOf(d1, f).not_before, effectOf(d1, f).attempts], ['pending', T0 + 5000, 1]);
   assert.equal((await applied(claimX(d1, X, f, 1))).state, 'claimed', 'claimable at once');
   // A done snapshot is final here (its drift is 008F.3's verification matter).
-  const [s] = await snapshotEffect(d1);
+  const [s, sp] = await snapshotEffect(d1);
   const sa = await claimed(d1, X, s);
-  await applied(reportX(d1, X, s, sa, 'succeeded', { ref: 'obj:5' }));
+  await applied(snapX(d1, X, s, sa, evidenceFor(d1, s, liveSource(d1, sp)))); // 008F.3: done only when verified
   for (const result of ['drift', 'absent']) {
     await unchanged(d1, () => observeX(d1, X, s, sa, 'done', result), refused('observation_unsupported'), undefined, `snapshot ${result}`);
   }

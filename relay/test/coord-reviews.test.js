@@ -63,7 +63,8 @@ test('WR1 a first review: one event, one record tied to it, under the exact gran
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0, actor: D, subject: null, kind: K.owned, role: 'reviewer',
     code_id: null, grant_id: gD, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null, project_id: p,
     offer_id: null, membership_id: null, subject_id: null, version_id: v1, digest: digestOf(d1, v1), review_id: w,
-    consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
+    consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
+    verification_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'review',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'review', principal: D,
       scope: `kind:${K.owned}`, params: { project_id: p, version_id: v1, digest: digestOf(d1, v1), verdict: 'ok',
@@ -120,7 +121,7 @@ test('WR2 authority is the exact grant named: effective, the caller\'s, covering
   for (const principal of [BOOTSTRAP, ENROLLMENT, OPERATOR, null, { rid: D, tv: 2 }]) {
     d1.control.calls = 0;
     await assert.rejects(reviewVersion(d1, DOMAINS, principal, { kind: K.owned, project_id: p, version_id: v1,
-      digest: digestOf(d1, v1), verdict: 'ok', grant_id: gD, nonce: nonce() }), TypeError);
+      digest: digestOf(d1, v1), verdict: 'ok', grant_id: gD, artifacts: [], nonce: nonce() }), TypeError);
     assert.equal(d1.control.calls, 0);
   }
 });
@@ -197,10 +198,10 @@ test('WR3 independence: never the owner or a contributor of any version of the s
   const tv = (await applied(subjectS(d1, A, t, TEXT2, { kind: K.shared }))).version_id;
   const gGt = await appointP(d1, A, t, G, 'reviewer', K.shared);
   const wGt = (await applied(reviewVersion(d1, FORMER, await cred(G), { kind: K.shared, project_id: t, version_id: tv,
-    digest: digestOf(d1, tv), verdict: 'ok', grant_id: gGt, nonce: nonce() }))).review_id;
+    digest: digestOf(d1, tv), verdict: 'ok', grant_id: gGt, artifacts: [], nonce: nonce() }))).review_id;
   await leave(d1, G, t, mGt, K.shared);
   await unchanged(d1, async () => supersedeReview(d1, FORMER, await cred(G), { kind: K.shared, project_id: t, review_id: wGt,
-    digest: digestOf(d1, tv), verdict: 'revise', grant_id: gGt, nonce: nonce() }), refused('not_independent'));
+    digest: digestOf(d1, tv), verdict: 'revise', grant_id: gGt, artifacts: [], nonce: nonce() }), refused('not_independent'));
 });
 
 test('WR4 scope: the project of the scope\'s kind, a version of one of its subjects, the version\'s own digest, the undecided head', async () => {
@@ -323,11 +324,11 @@ test('WR8 replays: answered from the event under the current grant, naming their
   await applied(supersedeR(d1, D, p, w2, gD, { verdict: 'reject' }));
   const before = tables(d1);
   const again = await supersedeReview(d1, DOMAINS, await cred(D), { kind: K.owned, project_id: p, review_id: w,
-    digest: digestOf(d1, v1), verdict: 'revise', grant_id: gD, nonce: sn });
+    digest: digestOf(d1, v1), verdict: 'revise', grant_id: gD, artifacts: [], nonce: sn });
   assert.deepEqual(again.external, { ok: true, replay: true, kind: K.owned, project_id: p, version_id: v1, review_id: w2 });
   assert.deepEqual(tables(d1), before);
   await unchanged(d1, async () => supersedeReview(d1, DOMAINS, await cred(D), { kind: K.owned, project_id: p, review_id: w2,
-    digest: digestOf(d1, v1), verdict: 'revise', grant_id: gD, nonce: sn }), refused('request_reused'));
+    digest: digestOf(d1, v1), verdict: 'revise', grant_id: gD, artifacts: [], nonce: sn }), refused('request_reused'));
   // The same nonce with anything else is request_reused.
   for (const over of [{ verdict: 'reject' }, { grant_id: gE }, { digest: `sha256:${'0'.repeat(64)}` }]) {
     await unchanged(d1, () => reviewR(d1, D, p, v1, gD, { nonce: n, ...over }), refused('request_reused'), undefined,
@@ -364,8 +365,8 @@ test('WR9 strict request fields: every other form is refused whole before anythi
   const extras = { reviewer: D, role: 'reviewer', report: digest, supersedes: w, rid: D, weight: 2, domain: K.open,
     verified: true, decision: 'accept', independent: true };
   for (const [op, valid] of [
-    [reviewVersion, { kind: K.owned, project_id: p, version_id: v1, digest, verdict: 'ok', grant_id: gD, nonce: nonce() }],
-    [supersedeReview, { kind: K.owned, project_id: p, review_id: w, digest, verdict: 'revise', grant_id: gD, nonce: nonce() }],
+    [reviewVersion, { kind: K.owned, project_id: p, version_id: v1, digest, verdict: 'ok', grant_id: gD, artifacts: [], nonce: nonce() }],
+    [supersedeReview, { kind: K.owned, project_id: p, review_id: w, digest, verdict: 'revise', grant_id: gD, artifacts: [], nonce: nonce() }],
     [withdrawReview, { kind: K.owned, project_id: p, review_id: w, nonce: nonce() }]]) {
     const { forms, reads } = otherForms(valid, { ...extras, ...(op === reviewVersion ? { review_id: w } : { version_id: v1 }) });
     for (const [why, input] of forms) {
@@ -444,7 +445,8 @@ test('WR12 coord-reviews.js and coord-eligibility.js: imports, the one table wri
   assert.deepEqual([...text.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(), ['config.js',
     'coord-codes.js', 'coord-domains.js', 'coord-eligibility.js', 'coord-fields.js', 'coord-ids.js', 'coord-op.js',
     'research-auth.js']);
-  assert.deepEqual([...new Set([...text.matchAll(/INSERT INTO (\w+)/g)].map((m) => m[1]))], ['coord_reviews']);
+  assert.deepEqual([...new Set([...text.matchAll(/INSERT INTO (\w+)/g)].map((m) => m[1]))].sort(), ['coord_review_artifacts',
+    'coord_reviews']); // 008F.3: the verifications a review binds
   const eligibility = source('coord-eligibility.js');
   assert.deepEqual([...eligibility.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]), ['coord-authority.js']);
   for (const [f, t] of [['coord-reviews.js', text], ['coord-eligibility.js', eligibility]]) {

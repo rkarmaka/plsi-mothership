@@ -57,7 +57,8 @@ const MSG = {
   vLine: 'coord_versions: a version follows the previous version', vAuthor: 'coord_versions: the creator is a participant',
   vFixed: 'coord_versions: never changed', vDelete: 'coord_versions: never deleted',
   bFresh: 'coord_version_content: the version already has its content', bMatch: "coord_version_content: written by its version",
-  bArt: 'coord_version_content: the version records the artifact references', bFixed: 'coord_version_content: never changed',
+  bArt: 'coord_version_content: the version records the artifact references',
+  bLoc: 'coord_version_content: an artifact locator is drive:file/<id>', vCap: 'coord_versions: at most 25 artifact references', bFixed: 'coord_version_content: never changed',
   bDelete: 'coord_version_content: never deleted',
   cFresh: 'coord_version_contributors: already a contributor', cMatch: 'coord_version_contributors: written by its version',
   cComplete: 'coord_version_contributors: no more contributors', cEligible: 'coord_version_contributors: an attributed contributor',
@@ -354,12 +355,17 @@ test('SX7 version content: written once by its version\'s own event, its artifac
   const e = sEvent(d1, p, B);
   insertRow(d1, 'coord_subjects', subjectFrom(e));
   insertRow(d1, 'coord_versions', versionFrom(e, { artifacts: 1 }));
-  const art = doc({ artifacts: [{ name: 'a' }] });
+  // 008F.3 (0010): each locator of new content is of the one class, drive:file/<id>.
+  const L = (s) => `drive:file/${s.repeat(20)}`;
+  const art = doc({ artifacts: [{ name: 'a', locator: L('a') }] });
   accepts(d1, () => insertRow(d1, 'coord_version_content', contentFrom(e, { body: art })), 'the valid row');
   const other = sEvent(d1, p, B);
   for (const [message, over] of [[MSG.bMatch, { create_event: other.id }], [MSG.bArt, { body: BODY }],
-    [MSG.bArt, { body: doc({ artifacts: [1, 2] }) }],
-    [MSG.check, { body: doc({ artifacts: [{ name: 'a' }], pad: 'x'.repeat(16384) }) }],
+    [MSG.bArt, { body: doc({ artifacts: [{ locator: L('b') }, { locator: L('c') }] }) }],
+    [MSG.bLoc, { body: doc({ artifacts: [{ name: 'a', locator: 'x:y' }] }) }],
+    [MSG.bLoc, { body: doc({ artifacts: [{ name: 'a', locator: `${L('d')}?q` }] }) }],
+    [MSG.bLoc, { body: doc({ artifacts: [{ name: 'a' }] }) }],
+    [MSG.check, { body: doc({ artifacts: [{ name: 'a', locator: L('a') }], pad: 'x'.repeat(16384) }) }],
     [[MSG.bMatch, MSG.bArt, MSG.fk], { version_id: newId('v') }]]) { // an unknown version: every rule that joins it
     refusedBy(d1, message, () => insertRow(d1, 'coord_version_content', contentFrom(e, { body: art, ...over })),
       JSON.stringify(over).slice(0, 60));
@@ -375,7 +381,8 @@ test('SX7 version content: written once by its version\'s own event, its artifac
     refusedBy(d1, MSG.check, () => insertRow(d1, 'coord_version_content', contentFrom(e0, { body })), body);
   }
   // The size bound is in UTF-8 bytes: 16,384 accepted, 16,385 refused.
-  const sized = (n) => `{"artifacts":[{"name":"a"}],"pad":"${'é'.repeat(Math.floor((n - 37) / 2))}${'x'.repeat((n - 37) % 2)}"}`;
+  const head = `{"artifacts":[{"name":"a","locator":"${L('a')}"}],"pad":"`; // 008F.3: a locator of the one class
+  const sized = (n) => `${head}${'é'.repeat(Math.floor((n - head.length - 2) / 2))}${'x'.repeat((n - head.length - 2) % 2)}"}`;
   assert.equal(Buffer.byteLength(sized(16384)), 16384);
   accepts(d1, () => insertRow(d1, 'coord_version_content', contentFrom(e, { body: sized(16384) })), '16,384 bytes');
   refusedBy(d1, MSG.check, () => insertRow(d1, 'coord_version_content', contentFrom(e, { body: sized(16385) })), '16,385 bytes');

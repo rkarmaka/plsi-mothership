@@ -3,7 +3,7 @@
 // owners, contributors and members never decide (DC4); reviews requalified at the decision through their own grant
 // (DC5); the decider's own standing (DC6); exact-version consent at the decision (DC7); stale review and consent state
 // (DC8); competing decisions, one per version (DC9); a historical decision against later changes (DC10); external
-// artifacts (DC11); revise and reject (DC12); replays and unknown outcomes (DC13); strict request fields (DC14); id
+// artifacts, reviewed and accepted only on verified material since 008F.3 (DC11); revise and reject (DC12); replays and unknown outcomes (DC13); strict request fields (DC14); id
 // collisions (DC15); transaction integrity at every statement, with defective effects and with a bypassed guard
 // (DC16); the module's sources (DC17); an unresolved acceptance across a reviewer's eligibility changes (DC18), across
 // membership changes (DC19) and across a consenter's standing and the accepted agreement texts (DC20); supporting
@@ -24,6 +24,7 @@ import { revokeRole } from '../public/_worker.js/coord-roles.js';
 import { grantConsent } from '../public/_worker.js/coord-consent.js';
 import { decideVersion, MAX_EVIDENCE } from '../public/_worker.js/coord-decisions.js';
 import * as states from './coord-states.js';
+import { snapshotter, sourced, verifyAll, withRefs } from './coord-artifact-synthetic.js';
 import { A, AGREEMENT, B, C, D, DOMAINS, E, F, G, K, OLD_AGREEMENT, OPEN, OWNED, S, SHARED, T0, UNKNOWN, applied, appoint, appointP,
   consentC, consentRev, count, cred, decideD, digestOf, doc, get, late, withoutCheck, liveConsents, losing, member, modRev, nonce,
   okReviews, otherForms, project, refused, refusedWhole, renounceP, reviewers, reviewR, revokeP, rewriting, rid, rows, subjectS,
@@ -69,7 +70,7 @@ async function ready(x) {
 // authorized read gives them now; sent under the registry given, DOMAINS unless named.
 async function built(d1, by, p, v, grant, { kind = K.owned, reviews = okReviews(d1, v, by), consents = liveConsents(d1, v) } = {}) {
   const input = Object.freeze({ kind, project_id: p, version_id: v, outcome: 'accept', reason: '', grant_id: grant,
-    rev: modRev(d1, v), reviews: [...reviews].sort(), consents: [...consents].sort(), nonce: nonce() });
+    rev: modRev(d1, v), reviews: [...reviews].sort(), consents: [...consents].sort(), artifacts: [], nonce: nonce() });
   const by_ = await cred(by);
   return { input, send: (domains = DOMAINS) => decideVersion(d1, domains, by_, input) };
 }
@@ -104,7 +105,8 @@ test('DC1 an independent acceptance: one event writes the evidence, then the dec
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0, actor: A, subject: null, kind: K.owned, role: 'steward',
     code_id: null, grant_id: gA, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null, project_id: p,
     offer_id: null, membership_id: null, subject_id: null, version_id: v1, digest: null, review_id: null, consent_id: null,
-    decision_id: k, executor_id: null, effect_id: null, attempt_id: null });
+    decision_id: k, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
+    verification_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'decide',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'decide', principal: A,
       scope: `kind:${K.owned}`, params: { project_id: p, version_id: v1, outcome: 'accept', reason: '', grant_id: gA, rev: 2,
@@ -289,7 +291,8 @@ test('DC7 the consent of every identity the domain requires, live, to this exact
   // The domain stops accepting the earlier text (another registry, same kind): that consent no longer counts.
   const strict = registry(defineDomain({ ...OWNED, agreements: [AGREEMENT] }), OPEN, SHARED);
   const strictly = async (reviews, consents) => decideVersion(d1, strict, await cred(A), { kind: K.owned, project_id: p,
-    version_id: v1, outcome: 'accept', reason: '', grant_id: gA, rev: modRev(d1, v1), reviews, consents, nonce: nonce() });
+    version_id: v1, outcome: 'accept', reason: '', grant_id: gA, rev: modRev(d1, v1), reviews, consents, artifacts: [],
+    nonce: nonce() });
   await unchanged(d1, () => strictly([wD], [c1]), refused('state_changed'));
   await unchanged(d1, () => strictly([wD], []), refused('consent_missing'));
   // Withdrawn: not counted; a stale list naming it is state_changed; a replacement is a new record.
@@ -395,7 +398,7 @@ test('DC10 a decision is historical: later withdrawal, lost authority or a new v
   const decision = decisionOf(d1, v1);
   const evidence = evidenceOf(d1, k);
   const again = async () => decideVersion(d1, DOMAINS, await cred(F), { kind: K.owned, project_id: p, version_id: v1,
-    outcome: 'accept', reason: '', grant_id: gF, rev: 2, reviews: [wD], consents: [cB], nonce: n });
+    outcome: 'accept', reason: '', grant_id: gF, rev: 2, reviews: [wD], consents: [cB], artifacts: [], nonce: n });
   // Consent withdrawn, the reviewer's grant revoked, a new version: the decision and its evidence stay as they were, and
   // its acknowledgement does not depend on what the decision consumed.
   await applied(withdrawC(d1, B, p, cB));
@@ -416,17 +419,19 @@ test('DC10 a decision is historical: later withdrawal, lost authority or a new v
   assert.throws(() => d1.raw.prepare('DELETE FROM coord_decision_evidence').run());
 });
 
-test('DC11 a version declaring external artifacts is never accepted before 008F; revise and reject remain', async () => {
+test('DC11 a version declaring external artifacts is reviewed and accepted only on verified material (008F.3); revise and reject remain', async () => {
+  // Before 008F.3 such a version was never accepted (0008), and its URL locator was accepted at creation. Now its one
+  // locator class is drive:file, a review verdict and an acceptance wait for the current verification of every
+  // reference (coord-artifact-review.test.js shows both once verified), and consent binds the digest alone.
   const x = await setup();
   const { d1, p, gA, gD } = x;
-  const artifact = { name: 'data.csv', locator: 'https://example.invalid/data.csv', bytes_sha256: 'ab'.repeat(32),
-    bytes: 10, media_type: 'text/csv' };
-  const s = await applied(subjectS(d1, B, p, doc({ title: 'with data', artifacts: [artifact] })));
+  await sourced(d1, p); // 008F.3 final review: artifact-bearing versions need a live source
+  const s = await applied(subjectS(d1, B, p, withRefs(1, { title: 'with data' })));
   const v = s.version_id;
   assert.equal(get(d1, 'SELECT artifacts FROM coord_versions WHERE id = ?1', v).artifacts, 1);
-  const wD = (await applied(reviewR(d1, D, p, v, gD))).review_id;
+  await unchanged(d1, () => reviewR(d1, D, p, v, gD), refused('artifacts_unverified'));
   const cB = (await applied(consentC(d1, B, p, v))).consent_id;
-  await unchanged(d1, () => accept(d1, A, p, v, gA, [wD], [cB]), refused('artifacts_unverified'));
+  await unchanged(d1, () => accept(d1, A, p, v, gA, [], [cB]), refused('artifacts_unverified'));
   // No field claims a verification: an extra one is bad_request (DC14).
   await applied(decideD(d1, A, p, v, gA, { outcome: 'revise' }));
   assert.equal(decisionOf(d1, v).outcome, 'revise');
@@ -485,7 +490,7 @@ test('DC14 strict request fields: every other form is refused whole before anyth
   const { d1, p, v1, gA } = x;
   const { wD, cB } = await ready(x);
   const valid = { kind: K.owned, project_id: p, version_id: v1, outcome: 'accept', reason: '', grant_id: gA, rev: 2,
-    reviews: [wD], consents: [cB], nonce: nonce() };
+    reviews: [wD], consents: [cB], artifacts: [], nonce: nonce() };
   const extras = { decider: A, minimum: 0, verified: true, artifacts_verified: true, publish: true, veto: false,
     decider_may_review: true, domain: K.open, review_id: wD, consent_id: cB, decision_id: ID('k') };
   const { forms, reads } = otherForms(valid, extras);
@@ -498,7 +503,10 @@ test('DC14 strict request fields: every other form is refused whole before anyth
     { outcome: 'Accept' }, { outcome: null }, { reason: null }, { grant_id: wD }, { rev: -1 }, { rev: 1.5 }, { rev: '2' },
     { reviews: wD }, { reviews: [cB] }, { reviews: [wD, wD] }, { reviews: [ID('w').replace(/0$/, '1'), ID('w')] },
     { consents: [wD] }, { consents: null }, { reviews: many('w', MAX_EVIDENCE + 1) },
-    { reviews: Object.assign([wD], { extra: 1 }) }, { reviews: [, wD] }, { nonce: 'n' }]) { // eslint-disable-line no-sparse-arrays
+    { reviews: Object.assign([wD], { extra: 1 }) }, { reviews: [, wD] }, { nonce: 'n' }, // eslint-disable-line no-sparse-arrays
+    // 008F.3: the artifact list, in the same one spelling
+    { artifacts: null }, { artifacts: [wD] }, { artifacts: [ID('h'), ID('h')] }, { artifacts: many('h', MAX_EVIDENCE + 1) },
+    { artifacts: ID('h') }, { outcome: 'reject', reason: 'other', reviews: [], consents: [], artifacts: [ID('h')] }]) {
     await refusedWhole(d1, async () => decideVersion(d1, DOMAINS, await cred(A), { ...valid, ...over }),
       JSON.stringify(over).slice(0, 60));
   }
@@ -584,12 +592,17 @@ test('DC16 a failure at any statement, a defective effect or a bypassed guard ab
   await applied(withdrawC(d1, B, p, cB));
   await unchanged(d1, () => accept(d1, A, p, v1, gA, named, [cB], { binding: rewriting(d1,
     (q) => withoutCheck(/AS need WHERE NOT EXISTS/)(EQUALITY(q))) }), UNKNOWN, undefined, 'a withdrawn consent');
-  const s = await applied(subjectS(d1, B, p, doc({ artifacts: [{ name: 'a', locator: 'x:y', bytes_sha256: 'cd'.repeat(32),
-    bytes: 1, media_type: 'text/plain' }] })));
+  // 008F.3: an artifact-bearing version verified, and reviewed on that material (LABELLED synthetic evidence); with the
+  // guard's artifact checks bypassed, an acceptance naming none of its verifications aborts before commit (0010's
+  // replacement of 0008's artifact rule, and the post-conditions).
+  await sourced(d1, p);
+  const V = await snapshotter(d1);
+  const s = await applied(subjectS(d1, B, p, withRefs(1)));
+  await verifyAll(d1, s.version_id, V);
   const w = (await applied(reviewR(d1, D, p, s.version_id, gD))).review_id;
   const c = (await applied(consentC(d1, B, p, s.version_id))).consent_id;
-  await unchanged(d1, () => accept(d1, A, p, s.version_id, gA, [w], [c], { binding: rewriting(d1,
-    withoutCheck(/v\.artifacts = 0/)) }), UNKNOWN, undefined, 'artifacts');
+  await unchanged(d1, () => accept(d1, A, p, s.version_id, gA, [w], [c], { artifacts: [], binding: rewriting(d1,
+    withoutCheck(/FROM coord_artifact_verifications AS h WHERE h\.version_id = v\.id/)) }), UNKNOWN, undefined, 'artifacts');
   const bare = (await applied(subjectS(d1, B, p, doc({ title: 'unreviewed' })))).version_id;
   const cBare = (await applied(consentC(d1, B, p, bare))).consent_id;
   await unchanged(d1, () => decideD(d1, A, p, bare, gA, { reviews: [], consents: [cBare], binding: rewriting(d1,
@@ -605,7 +618,7 @@ test('DC17 coord-decisions.js: its imports, the two tables written, no update or
     'coord-codes.js', 'coord-domains.js', 'coord-eligibility.js', 'coord-fields.js', 'coord-ids.js', 'coord-op.js',
     'research-auth.js']);
   assert.deepEqual([...new Set([...text.matchAll(/INSERT INTO (\w+)/g)].map((m) => m[1]))].sort(),
-    ['coord_decision_evidence', 'coord_decisions']);
+    ['coord_decision_artifacts', 'coord_decision_evidence', 'coord_decisions']);
   assert.doesNotMatch(text, /\b(UPDATE|DELETE|REPLACE|UPSERT)\b|ON CONFLICT|console\.|\bfetch\(|Date\.now|RELAY_KV|\bimport\(/);
   const code = text.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
   assert.doesNotMatch(code, /publish|outbox|drive|\bfetch\(/i);
@@ -865,7 +878,7 @@ test('DC22 evidence capacity: every consent a domain can require and every quali
   const give = async (by, v) => (await applied(giving(by, v))).consent_id;
   const decide = async (v, reviews, consents) => decideVersion(d1, ALL, await cred(A), { kind: K.owned, project_id: p,
     version_id: v, outcome: 'accept', reason: '', grant_id: d1.grants.owned, rev: modRev(d1, v), reviews, consents,
-    nonce: nonce() });
+    artifacts: [], nonce: nonce() });
   const contributors = (v) => rows(d1, 'SELECT rid, source FROM coord_version_contributors WHERE version_id = ?1', v);
   // The owner not a contributor: 21 contributors (the creator exactly once) and the owner, 22 identities.
   const v = (await applied(subjectS(d1, creator, p, TEXT, { contributors: attributed }))).version_id;

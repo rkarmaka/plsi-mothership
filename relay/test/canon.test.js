@@ -302,7 +302,7 @@ test('G6 no module on the route graph reaches canon.js; only the scientific cont
   assert.deepEqual(importers('coord-content.js'), ['coord-subjects.js']);
   for (const file of readdirSync(dir)) assert.doesNotMatch(source(file), /\bimport\(|require\(/, file); // no other way in
   assert.deepEqual([...source('coord-content.js').matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(),
-    ['canon.js', 'coord-fields.js', 'coord-store.js', 'sign.js']);
+    ['canon.js', 'config.js', 'coord-fields.js', 'coord-locators.js', 'coord-store.js', 'sign.js']); // 008F.3: the cap, the class
   // A WIRE relay_ref hashes the raw body bytes as bare hex; canon-v1 hashes the canonical bytes, prefixed.
   const body = '{"b":1, "a":2}';
   assert.equal(await sha256(JSON.parse(body)), `sha256:${hex('{"a":2,"b":1}')}`);

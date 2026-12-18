@@ -307,16 +307,21 @@ export const digestOf = (d1, v) => get(d1, 'SELECT digest FROM coord_versions WH
   ?? `sha256:${'0'.repeat(64)}`; // an unknown version: any well-formed digest
 export const modRev = (d1, v) => get(d1, 'SELECT (SELECT count(*) FROM coord_reviews WHERE version_id = ?1) '
   + '+ (SELECT count(*) + count(withdrawn_at) FROM coord_consents WHERE version_id = ?1) AS n', v).n;
+// (008F.3) The current verifications of v, ascending: what a review or an acceptance of v names (an authorized read;
+// currency is decided by the relay, inside the transaction). [] for a version declaring none, or unknown.
+export const verifiedNow = (d1, v) => rows(d1, 'SELECT id FROM coord_artifact_verifications WHERE version_id = ?1 '
+  + 'AND invalidated_at IS NULL ORDER BY id', v).map((r) => r.id);
 export const consentRev = (d1, v, r) => get(d1, 'SELECT count(*) + count(withdrawn_at) AS n FROM coord_consents '
   + 'WHERE version_id = ?1 AND rid = ?2', v, r).n;
 export async function reviewR(d1, by, p, v, grant, { kind = K.owned, tv = 1, binding = d1, verdict = 'ok', ...over } = {}) {
   return reviewVersion(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, version_id: v,
-    digest: digestOf(d1, v), verdict, grant_id: grant, nonce: nonce(), ...over });
+    digest: digestOf(d1, v), verdict, grant_id: grant, artifacts: verifiedNow(d1, v), nonce: nonce(), ...over });
 }
 export async function supersedeR(d1, by, p, w, grant, { kind = K.owned, tv = 1, binding = d1, verdict = 'ok', ...over } = {}) {
   const v = get(d1, 'SELECT version_id FROM coord_reviews WHERE id = ?1', w)?.version_id;
   return supersedeReview(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, review_id: w,
-    digest: v ? digestOf(d1, v) : `sha256:${'0'.repeat(64)}`, verdict, grant_id: grant, nonce: nonce(), ...over });
+    digest: v ? digestOf(d1, v) : `sha256:${'0'.repeat(64)}`, verdict, grant_id: grant,
+    artifacts: v ? verifiedNow(d1, v) : [], nonce: nonce(), ...over });
 }
 export const withdrawR = async (d1, by, p, w, { kind = K.owned, tv = 1, binding = d1, ...over } = {}) => withdrawReview(
   binding, DOMAINS, await cred(by, tv), { kind, project_id: p, review_id: w, nonce: nonce(), ...over });
@@ -337,7 +342,7 @@ export async function decideD(d1, by, p, v, grant, { kind = K.owned, tv = 1, bin
   const accept = outcome === 'accept';
   return decideVersion(binding, DOMAINS, await cred(by, tv), { kind, project_id: p, version_id: v, outcome,
     reason: accept ? '' : 'methods', grant_id: grant, rev: modRev(d1, v), reviews: accept ? okReviews(d1, v, by) : [],
-    consents: accept ? liveConsents(d1, v) : [], nonce: nonce(), ...over });
+    consents: accept ? liveConsents(d1, v) : [], artifacts: accept ? verifiedNow(d1, v) : [], nonce: nonce(), ...over });
 }
 
 // A guard with its checks matching `pattern` made always true, as a defective guard would be: the guard statement (the

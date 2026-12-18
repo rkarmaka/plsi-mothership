@@ -7,32 +7,30 @@
 // - Claim: an exact pending effect, by its expected attempt count. One new attempt (a_, random), numbered
 //   attempts + 1, open, with a lease ending at the earlier of COORD.execution.lease after the claim and the executor's
 //   own expiry (approved 2026-12-17): the lease is the database's execution authority and never outlives the executor
-//   that holds it. No minimum is set: the database requires only that the lease ends after the claim. The answer gives
-//   the exact expiry, read back from the immutable attempt. An effect no longer applicable (an artifact_snapshot whose
-//   version is no longer its subject's undecided head, F6) is cancelled ('inapplicable') by the same change, starting
-//   no attempt: the condition is the kernel's, read inside the transaction. Types without an execution definition yet
-//   (snapshot_share, snapshot_unshare: 0011) are refused, never cancelled.
+//   that holds it (no minimum but the database's). The answer gives the exact expiry, read back from the attempt. An
+//   effect no longer applicable (an artifact_snapshot whose version is no longer its subject's undecided head, F6, or
+//   whose reference has a current verification, 008F.3) is cancelled ('inapplicable') by the same change, starting no
+//   attempt. Types without an execution definition yet (snapshot_share, snapshot_unshare: 0011) are refused.
 // - Report: the outcome of the caller's own current, open attempt: succeeded (done), unknown (unknown, never retried
 //   before an observation), failed with a code from the fixed list (config.js): a terminal code, or a retryable one on
 //   the last allowed attempt, fails the effect with that code; a retryable one before it makes the effect pending again
 //   after a backoff of COORD.execution.backoff doubled per attempt, capped at backoffMax. The class comes from the
 //   code, never from a provider's own text. A report after the lease ended is accepted while the attempt is still
 //   current and open (Phase A §6.3: the best evidence there is); once an observation lapsed it, or another attempt
-//   replaced it, the report is refused and changes nothing.
+//   replaced it, the report is refused. A snapshot succeeds only with its evidence (coord-snapshots.js, 008F.3).
 // - Observe: what the executor found by the effect's identity, for the effect's current attempt (a_) and its expected
 //   state. claimed, once the lease has ended (the attempt closes 'lapsed'), and unknown: present -> done; absent ->
 //   pending after the backoff, or failed ('attempts_exhausted') on the last allowed attempt; conflict, duplicate or
 //   drift -> blocked, for a steward. done, of projection_sync only: absent or drift -> pending, claimable at once (the
-//   last attempt succeeded; nothing failed). Every observation accepted moves the effect: there is no record-only
-//   observation, so none can be repeated without a new state. An adapter that cannot tell records nothing (schema 9
-//   has no 'uncertain'), and the effect stays as it is. Absence counts only when the adapter knows that no earlier
-//   operation can still land (fake-provider.js); a lease does not prove an external operation stopped.
+//   last attempt succeeded). A snapshot is never present here (008F.3): found without its evidence it is conflict
+//   (partial), for a steward's requeue. An adapter that cannot tell records nothing; absence counts only when no
+//   earlier operation can still land (fake-provider.js).
 // Exact state (§10.1): a claim names the attempt count it expects, a report and an observation the exact attempt, an
 // observation also the state; each is compared inside the transaction, so a request left unresolved never applies to a
 // later state. Replays: the identical request after a commit is answered from its event while the runner's checks hold
 // and the effect is still in the executor's scope; nothing consumed by the change is checked again, and a replay writes
-// nothing. A claim, replays included, is refused while the deployment holds execution (held()).
-// Statements: claim 7, report 7, observe 9 (a lapse) or 7.
+// nothing. A claim, replays included, is refused while execution is held (held()). Statements: claim 7, report 7,
+// observe 9 (a lapse) or 7.
 import { COORD } from './config.js';
 import { CURRENT, answered, protectedChange } from './coord-op.js';
 import { parseNonce } from './coord-codes.js';
@@ -79,12 +77,13 @@ const ATTEMPT = 'LEFT JOIN coord_effect_attempts AS a ON a.id = @attempt_id AND 
 // Of the kind and of a type the executor holds; an effect outside that scope is not found, so an executor learns
 // nothing of another kind's or another type's effects.
 const FOUND = { error: 'effect_not_found', sql: `f.id IS NOT NULL AND ${scopedTo('f')}`, replay: true };
-// An artifact_snapshot is applicable while its version is its subject's undecided head (Phase A §4.2; 008F.3 adds
-// "and its reference has no current verification"); a projection_sync always is.
+// An artifact_snapshot is applicable while its version is its subject's undecided head (Phase A §4.2) and its
+// reference has no current verification (008F.3); a projection_sync always is.
 const APPLICABLE = "(CASE f.type WHEN 'projection_sync' THEN 1 WHEN 'artifact_snapshot' THEN EXISTS (SELECT 1 "
   + 'FROM coord_versions AS av WHERE av.id = f.version_id AND NOT EXISTS (SELECT 1 FROM coord_versions AS al '
   + 'WHERE al.subject_id = av.subject_id AND al.n > av.n) AND NOT EXISTS (SELECT 1 FROM coord_decisions AS ad '
-  + 'WHERE ad.version_id = av.id)) ELSE 0 END)';
+  + 'WHERE ad.version_id = av.id) AND NOT EXISTS (SELECT 1 FROM coord_artifact_verifications AS ah '
+  + 'WHERE ah.version_id = av.id AND ah.artifact = f.artifact AND ah.invalidated_at IS NULL)) ELSE 0 END)';
 // Before commit, the change moved exactly one effect: the one named.
 const ONE_MOVED = `(SELECT count(*) FROM coord_effects AS m, ${CURRENT} AND m.last_event = ev.id) = 1`;
 const MOVED = (cond) => `EXISTS (SELECT 1 FROM coord_effects AS f, ${CURRENT} AND f.id = @effect_id `
@@ -108,8 +107,7 @@ const by = (cred, kind) => executorCheck(cred, { scope: 'kind', kind });
 // not be read back: send the identical request again. The answer, fresh or replayed, acknowledges the committed claim
 // (state: what that claim set, not the effect's state now); it is never execution authority. Before any external call
 // the executor confirms current authority: the identical request again (the hold, its credential), then a fresh read
-// (the effect claimed, this attempt current, its own, open, its lease running). That narrows the race; it cannot remove
-// it (COORD.md §4.11).
+// (the effect claimed, this attempt current, its own, open, its lease running): narrowing the race (COORD.md §4.11).
 export async function claimEffect(binding, env, cred, input) {
   if (!formed(input, FIELDS.claim, (i) => Number.isSafeInteger(i.attempts) && i.attempts >= 0 && i.attempts < 20)) {
     return refusal('bad_request');
@@ -181,7 +179,8 @@ export async function claimEffect(binding, env, cred, input) {
 // succeeded. Before any store call: bad_request. Then the runner's refusals, then, in order: effect_not_found (also on
 // a replay); attempt_stale (not the effect's current attempt: replaced, or unknown); not_attempt_owner (another
 // executor's attempt: a replacement never reports for the original); attempt_closed (already reported, or lapsed by an
-// observation). External on success: {ok, replay, kind, effect_id, attempt_id, outcome}.
+// observation); evidence_required (an artifact_snapshot succeeded). External: {ok, replay, kind, effect_id, attempt_id,
+// outcome}.
 export async function reportAttempt(binding, cred, input) {
   if (!formed(input, FIELDS.report, (i) => isId('a', i.attempt_id)
     && ['succeeded', 'failed', 'unknown'].includes(i.outcome)
@@ -202,7 +201,8 @@ export async function reportAttempt(binding, cred, input) {
     checks: [FOUND,
       { error: 'attempt_stale', sql: 'f.attempt = @attempt_id AND a.id IS NOT NULL' },
       { error: 'not_attempt_owner', sql: 'a.executor = @actor_xid' },
-      { error: 'attempt_closed', sql: "a.outcome IS NULL AND f.state = 'claimed'" }],
+      { error: 'attempt_closed', sql: "a.outcome IS NULL AND f.state = 'claimed'" },
+      { error: 'evidence_required', sql: "f.type <> 'artifact_snapshot' OR @outcome <> 'succeeded'" }],
     effects: [
       { rows: 1, sql: 'UPDATE coord_effect_attempts SET outcome = @outcome, failure = @failure, '
         + 'external_ref = @external_ref, closed_at = ev.at, close_event = ev.id '
@@ -250,9 +250,9 @@ const EXPECTED = "CASE WHEN @state = 'done' THEN f.state = 'pending' AND f.resul
 // 'mismatch' with conflict only, else null. Before any store call: bad_request. Then the runner's refusals, then, in
 // order: effect_not_found (also on a replay); attempt_stale (not the effect's current attempt); state_changed (the
 // effect is not in the state named); lease_active (claimed, and its lease has not ended); observation_unsupported (a
-// done effect other than a projection_sync, or found present, in conflict or duplicated); attempts_exhausted (reopening
-// a done effect that has had COORD.execution.attempts). External on success: {ok, replay, kind, effect_id, attempt_id,
-// result}.
+// done effect other than a projection_sync, or found present, in conflict or duplicated; an artifact_snapshot found
+// present); attempts_exhausted (reopening a done effect that has had COORD.execution.attempts). External on success:
+// {ok, replay, kind, effect_id, attempt_id, result}.
 export async function observeEffect(binding, cred, input) {
   if (!formed(input, FIELDS.observe, (i) => isId('a', i.attempt_id) && ['claimed', 'unknown', 'done'].includes(i.state)
     && RESULTS.includes(i.result) && (i.external_ref === null || (i.result !== 'absent' && isRef(i.external_ref)))
@@ -273,8 +273,8 @@ export async function observeEffect(binding, cred, input) {
       { error: 'attempt_stale', sql: 'f.attempt = @attempt_id AND a.id IS NOT NULL' },
       { error: 'state_changed', sql: 'f.state = @state' },
       { error: 'lease_active', sql: "@state <> 'claimed' OR (a.outcome IS NULL AND a.expires_at <= clock.now)" },
-      { error: 'observation_unsupported', sql: `@state <> 'done' OR (f.type = '${REOPENS}' `
-        + "AND @result IN ('absent', 'drift'))" },
+      { error: 'observation_unsupported', sql: `(@state <> 'done' OR (f.type = '${REOPENS}' `
+        + "AND @result IN ('absent', 'drift'))) AND (f.type <> 'artifact_snapshot' OR @result <> 'present')" },
       { error: 'attempts_exhausted', sql: "@state <> 'done' OR f.attempts < @max_attempts" }],
     effects: [
       { rows: 1, sql: 'INSERT INTO coord_effect_observations (event, effect_id, attempt_id, executor, result, '

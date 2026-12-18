@@ -14,8 +14,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fakeD1, migrations, MIGRATIONS } from './d1.js';
 import { A, B, C, D, K, S, appoint, appointP, applied, cred, doc, get, nonce, project, rows, subjectS } from './coord-synthetic.js';
-import { accepts, executor, insertRow, outboxWorld, producing, refusedBy, registerProducer, revokeX, syntheticProducer,
+import { accepts, claimX, executor, insertRow, outboxWorld, producing, refusedBy, registerProducer, revokeX, syntheticProducer,
   without } from './coord-execution-synthetic.js';
+import { evidenceFor, liveSource, snapX, sourced } from './coord-artifact-synthetic.js';
 import * as states from './coord-states.js';
 import { newId } from '../public/_worker.js/coord-ids.js';
 import { SCHEMA_VERSION } from '../public/_worker.js/coord.js';
@@ -71,11 +72,12 @@ test('XR1 0009 applies after 0008 and records version 9; 0001 to 0008 are unedit
     ['0008_reviews_consent_decisions.sql', 'c043f93dcbf5f7733ad7f1e0c347d64f1f2614e830b2f5bd5361d2e66a157b70']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL(f, MIGRATIONS))).digest('hex'), digest, f);
   }
-  // The latest migration: the whole list and the schema version exactly (earlier migrations' tests pin their prefix).
-  assert.deepEqual(migrations(), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
+  // The migration list up to 0009 (0010's test, coord-artifact-rules.test.js, pins the whole list, the schema version
+  // and 0009's bytes, as each latest migration's test does).
+  assert.deepEqual(migrations().slice(0, 9), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
     '0004_identity_lifecycle.sql', '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql',
     '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql']);
-  assert.equal(SCHEMA_VERSION, 9);
+  assert.ok(SCHEMA_VERSION >= 9);
   const [v8, v9] = [migrated(8), migrated(9)];
   assert.deepEqual(rows(v9, 'SELECT version FROM coord_schema ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   const added = (type) => named(v9, type).map((r) => r.name).filter((n) => !named(v8, type).some((r) => r.name === n));
@@ -187,9 +189,11 @@ test('XR3 the principal partition: an executor acts only in its three actions, l
   // Positive control: a valid observation event of X's.
   accepts(d1, () => xev(d1, X, 'effect_observe', f));
   // An executor as the actor of every other action is refused; with the earlier shape rules dropped, by this rule alone.
-  const earlier = ['coord_events_lifecycle_shape', 'coord_events_project_shape', 'coord_events_science_shape'];
+  const earlier = ['coord_events_lifecycle_shape', 'coord_events_project_shape', 'coord_events_science_shape',
+    'coord_events_artifact_shape']; // 0010's (008F.3) too: its source actions need a source_id
   for (const action of actions.filter((x) => !own.includes(x))) {
-    refusedBy(d1, [MSG.shape, 'coord_events: a lifecycle field', 'coord_events: a project field', 'coord_events: a scientific field'],
+    refusedBy(d1, [MSG.shape, 'coord_events: a lifecycle field', 'coord_events: a project field', 'coord_events: a scientific field',
+      'coord_events: a source or verification field'],
       () => event(d1, { actor: X, action, kind: K.owned }), action);
     assert.ok(without(d1, earlier, () => event(d1, { actor: X, action, kind: K.owned })).includes(MSG.shape), `${action}, alone`);
   }
@@ -363,13 +367,18 @@ test('XR6 the producer registry: empty after migration, each pair once, a type f
 
 test('XR7 effect insertion: pending and fresh, from a registered producer\'s event in its exact scope, never an executor\'s; a snapshot is exactly a declared drive:file reference', async () => {
   const { d1, X } = await execWorld();
-  registerProducer(d1, 'artifact_snapshot', 'subject_create');
   const p = await project(d1, A);
   const ref = { name: 'a1.csv', locator: `drive:file/${'A'.repeat(20)}`, bytes_sha256: '1'.repeat(64), bytes: 7, media_type: 'text/csv' };
   const url = { ...ref, name: 'a2.csv', locator: 'https://example.test/a2' };
-  // A subject whose content declares two references (one a URL): created without an outbox, so only raw rows follow.
-  const s = await applied(subjectS(d1, A, p, doc({ title: 't', artifacts: [ref, url] })));
-  const se = get(d1, "SELECT * FROM coord_events WHERE action = 'subject_create'");
+  // A subject whose content declares a reference. Since 008F.3 subject creation writes its own snapshot effect (0010),
+  // and content can declare no URL (0010, and the relay first); so the raw rows below come from a LABELLED raw
+  // artifact_verify event (a 0010 producer) in its scope, and 0010's per-reference and source rules, tested in
+  // coord-artifact-rules.test.js, are dropped in this store so that 0009's insertion rules are seen alone, as before.
+  await sourced(d1, p); // 008F.3 final review: artifact-bearing versions need a live source
+  const s = await applied(subjectS(d1, A, p, doc({ title: 't', artifacts: [ref] })));
+  d1.raw.exec('DROP TRIGGER coord_effects_snapshot_fresh; DROP INDEX coord_effects_snapshot_live; '
+    + 'DROP TRIGGER coord_effects_snapshot_source');
+  const se = event(d1, { actor: A, action: 'artifact_verify', kind: K.owned, project_id: p, version_id: s.version_id });
   // A second syn_outbox event (LABELLED raw), which has created no effect yet.
   const syncEv = event(d1, { actor: A, action: 'syn_outbox', kind: K.owned, grant_id: d1.grants.owned });
   const snap = (over = {}) => ({ id: newId('f'), type: 'artifact_snapshot', kind: K.owned, project_id: p, subject_id: s.subject_id,
@@ -389,10 +398,14 @@ test('XR7 effect insertion: pending and fresh, from a registered producer\'s eve
     ['another name', { artifact: 'a3.csv' }, MSG.fDecl], ['another locator', { locator: `drive:file/${'B'.repeat(20)}` }, MSG.fDecl],
     ['another digest', { expected_sha256: '2'.repeat(64) }, MSG.fDecl], ['another size', { expected_bytes: 8 }, MSG.fDecl],
     ['another media type', { media_type: 'text/plain' }, MSG.fDecl], ['no locator', { locator: null }, [MSG.fDecl, MSG.check]],
-    ['the URL reference', { artifact: url.name, locator: url.locator }, MSG.fLoc]]) {
+    ['a URL locator', { locator: url.locator }, [MSG.fDecl, MSG.fLoc]]]) {
     refusedBy(d1, msg, put(snap(over)), why);
   }
-  assert.equal(without(d1, 'coord_effects_locator', put(snap({ artifact: url.name, locator: url.locator }))), 'ok', 'the locator rule alone');
+  // The locator rule alone, with the declaration rule dropped (no declared reference can be a URL since 0010).
+  assert.ok(without(d1, 'coord_effects_declared', put(snap({ locator: url.locator }))).includes(MSG.fLoc), 'the locator rule alone');
+  assert.equal(without(d1, ['coord_effects_declared', 'coord_effects_locator'], put(snap({ locator: url.locator }))), 'ok',
+    'only those two');
+  assert.ok(url.name);
   // Another version of the same project and kind, declaring the same reference, than the producing event names.
   const s2 = await applied(subjectS(d1, A, p, doc({ title: 'other', artifacts: [ref] })));
   refusedBy(d1, MSG.fMatch, put(snap({ subject_id: s2.subject_id, version_id: s2.version_id })), 'another version than its event');
@@ -409,8 +422,8 @@ test('XR7 effect insertion: pending and fresh, from a registered producer\'s eve
   refusedBy(d1, MSG.fExec, put(sync({ create_event: xe.id, last_event: xe.id, created_at: xe.at, not_before: xe.at, updated_at: xe.at })),
     'an executor\'s event');
   // Staged types, even registered by a producer in the version's scope.
-  registerProducer(d1, 'snapshot_share', 'subject_create');
-  registerProducer(d1, 'snapshot_unshare', 'subject_create');
+  registerProducer(d1, 'snapshot_share', 'artifact_verify'); // the action of the producing event se (008F.3)
+  registerProducer(d1, 'snapshot_unshare', 'artifact_verify');
   for (const type of ['snapshot_share', 'snapshot_unshare']) {
     refusedBy(d1, MSG.fStaged, put(snap({ type, locator: null, expected_sha256: null, expected_bytes: null, media_type: null })), type);
   }
@@ -630,17 +643,19 @@ test('XR11 foreign keys keep an executor out of every scientific and administrat
       if (['coord_identities', 'coord_executors'].includes(k.table)) fks.push(`${name}.${k.from}>${k.table}`);
     }
   }
-  // Seventeen actor-bearing columns of 0002 to 0008 reference research identities; only 0009's execution records
-  // reference executors, and an executor's creator is a research identity.
-  assert.deepEqual(fks.filter((x) => !/coord_(executors|executor_types|effect_attempts|effect_observations)\./.test(x)), [
+  // Seventeen actor-bearing columns of 0002 to 0008 reference research identities, and 0010's source assigner (008F.3);
+  // only 0009's execution records and 0010's verifications reference executors, and an executor's creator is a research
+  // identity.
+  const EXECUTION = /coord_(executors|executor_types|effect_attempts|effect_observations|artifact_verifications)\./;
+  assert.deepEqual(fks.filter((x) => !EXECUTION.test(x)), ['coord_artifact_sources.assigned_by>coord_identities',
     'coord_codes.rid>coord_identities', 'coord_consents.rid>coord_identities', 'coord_decisions.decider>coord_identities',
     'coord_kind_init.rid>coord_identities', 'coord_kind_restrictions.rid>coord_identities', 'coord_member_offers.issuer>coord_identities',
     'coord_member_offers.rid>coord_identities', 'coord_memberships.rid>coord_identities', 'coord_project_roles.rid>coord_identities',
     'coord_projects.created_by>coord_identities', 'coord_projects.owner>coord_identities', 'coord_reviews.reviewer>coord_identities',
     'coord_roles.rid>coord_identities', 'coord_subjects.created_by>coord_identities', 'coord_suspensions.rid>coord_identities',
     'coord_version_contributors.rid>coord_identities', 'coord_versions.created_by>coord_identities']);
-  assert.deepEqual(fks.filter((x) => /coord_(executors|executor_types|effect_attempts|effect_observations)\./.test(x)),
-    ['coord_effect_attempts.executor>coord_executors', 'coord_effect_observations.executor>coord_executors',
+  assert.deepEqual(fks.filter((x) => EXECUTION.test(x)),
+    ['coord_artifact_verifications.executor>coord_executors', 'coord_effect_attempts.executor>coord_executors', 'coord_effect_observations.executor>coord_executors',
       'coord_executor_types.executor>coord_executors', 'coord_executors.created_by>coord_identities']);
   assert.equal(get(d1, 'PRAGMA foreign_keys').foreign_keys, 1);
   // Directly: with a table's own rules dropped, its foreign key alone refuses the executor where a research id passes.
@@ -670,11 +685,11 @@ test('XR12 a full lifecycle through the hand-written layouts, then the whole sto
 
 test('XR13 each lifecycle rule alone: fixed snapshot parameters, a claim before its time, one attempt per claim, a done snapshot never reopened, an event at its own time, attempts only of pending effects, no attempt closed before its claim, no stale observation, taken keys in every form', async () => {
   const { d1, X, Y, f } = await execWorld();
-  // A snapshot effect (LABELLED producer: subject creation registered for artifact_snapshot).
-  registerProducer(d1, 'artifact_snapshot', 'subject_create');
+  // A snapshot effect: since 008F.3 subject creation produces it (0010; until then a LABELLED registration did).
   const p = await project(d1, A);
   const ref = { name: 'a1.csv', locator: `drive:file/${'A'.repeat(20)}`, bytes_sha256: '1'.repeat(64), bytes: 7, media_type: 'text/csv' };
-  await applied(subjectS(d1, A, p, doc({ title: 't', artifacts: [ref] }), { binding: producing(d1, [outbox(['artifact_snapshot'])]) }));
+  await sourced(d1, p); // 008F.3 final review: artifact-bearing versions need a live source
+  await applied(subjectS(d1, A, p, doc({ title: 't', artifacts: [ref] })));
   const g = get(d1, "SELECT id FROM coord_effects WHERE type = 'artifact_snapshot'").id;
   // Each parameter and scope field of a snapshot, changed to a valid value within an otherwise valid cancellation.
   const other = await project(d1, A);
@@ -688,9 +703,10 @@ test('XR13 each lifecycle rule alone: fixed snapshot parameters, a claim before 
         g, e.at, e.id, v); }).match(/coord_effects: only the lifecycle fields|CHECK constraint failed|FOREIGN KEY/), `${col}, the fixed rule`);
   }
   accepts(d1, () => moveBy(d1, g, steward(d1, 'effect_cancel', g), "state = 'cancelled', result = 'cancelled'"));
-  // A done snapshot is final: drift is the verification's matter (008F.3), never a reopening.
-  const { a: s1 } = claim(d1, X, g);
-  report(d1, X, g, s1, 'succeeded', { ref: 'drive-snapshot-1' });
+  // A done snapshot is final: drift is the verification's matter (008F.3), never a reopening. Since 008F.3 a snapshot is
+  // done only through its verified report (0010), made here by the operations with LABELLED synthetic evidence.
+  const s1 = (await applied(claimX(d1, X, g, 0))).attempt.attempt_id;
+  await applied(snapX(d1, X, g, s1, evidenceFor(d1, g, liveSource(d1, p))));
   refusedBy(d1, MSG.fMove, () => observe(d1, X, g, { attempt: s1, result: 'drift', state: 'pending', notBefore: now(d1) }), 'a done snapshot');
   // A claim before not_before: as a cancellation (no attempt) and, with the attempt rule dropped, as a claim.
   const { a } = claim(d1, X, f);

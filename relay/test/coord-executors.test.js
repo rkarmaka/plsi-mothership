@@ -47,7 +47,8 @@ test('EX1 an effective steward creates an executor: one event, the executor and 
     attempt: null, at: ev.at, actor: A, action: 'executor_create', subject: null, kind: K.owned, role: 'steward', code_id: null,
     grant_id: grantOf(d1, A), commitment: null, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
     project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null, review_id: null,
-    consent_id: null, decision_id: null, executor_id: xid, effect_id: null, attempt_id: null });
+    consent_id: null, decision_id: null, executor_id: xid, effect_id: null, attempt_id: null, source_id: null,
+    verification_id: null });
   assert.deepEqual(get(d1, 'SELECT * FROM coord_executors'), { id: xid, kind: K.owned, name: 'drive-1', tv: 1, types: 2,
     created_by: A, issuer_grant: grantOf(d1, A), created_at: ev.at, expires_at: ev.at + 90 * DAY, create_event: ev.id,
     revoked_at: null, revoke_event: null });

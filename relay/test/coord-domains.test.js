@@ -191,9 +191,9 @@ test('DM5 missing or unknown domain configuration fails closed for every operati
     ['version', (c, reg) => createVersion(d1, reg, c, { kind, project_id: project, subject_id: ID('o'), parent: ID('v'),
       content: doc({ a: 1 }), contributors: [], nonce: nonce() })],
     ['review', (c, reg) => reviewVersion(d1, reg, c, { kind, project_id: project, version_id: ID('v'), digest: DIGEST,
-      verdict: 'ok', grant_id: ID('g'), nonce: nonce() })],
+      verdict: 'ok', grant_id: ID('g'), artifacts: [], nonce: nonce() })],
     ['supersede', (c, reg) => supersedeReview(d1, reg, c, { kind, project_id: project, review_id: ID('w'), digest: DIGEST,
-      verdict: 'ok', grant_id: ID('g'), nonce: nonce() })],
+      verdict: 'ok', grant_id: ID('g'), artifacts: [], nonce: nonce() })],
     ['withdraw review', (c, reg) => withdrawReview(d1, reg, c, { kind, project_id: project, review_id: ID('w'),
       nonce: nonce() })],
     ['consent', (c, reg) => grantConsent(d1, reg, c, { kind, project_id: project, version_id: ID('v'), digest: DIGEST,
@@ -201,7 +201,7 @@ test('DM5 missing or unknown domain configuration fails closed for every operati
     ['withdraw consent', (c, reg) => withdrawConsent(d1, reg, c, { kind, project_id: project, consent_id: ID('n'),
       nonce: nonce() })],
     ['decide', (c, reg) => decideVersion(d1, reg, c, { kind, project_id: project, version_id: ID('v'), outcome: 'reject',
-      reason: 'methods', grant_id: ID('g'), rev: 0, reviews: [], consents: [], nonce: nonce() })],
+      reason: 'methods', grant_id: ID('g'), rev: 0, reviews: [], consents: [], artifacts: [], nonce: nonce() })],
   ];
   const b = await cred(B);
   // syn_bare is registered and initialized but has no domain; syn_none is in neither the registry nor coord_kinds; an

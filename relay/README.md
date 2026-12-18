@@ -27,7 +27,7 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-store.js` | the `COORD_DB` (D1) store: `stmt()`, `all`, `batch` and the guarded change (COORD §11); the one bound-value exemption, `contentValue()`, for a version's content (008E.2) |
 | `research-auth.js` | research credentials (COORD §3): the `plsr1` check, the read-time identity check, the actor check for a guard, the minter for enrollment, `successorMinter()` for rotation and its recovery (it mints only under the key that authenticated the credential), and `credentialOf()` for rotation recovery alone; no route uses it yet |
 | `coord-keys.js` | the COORD secrets: `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET`, `COORD_OPERATOR_SECRET` and `COORD_EXECUTOR_SECRET` (008F.1), their format and that they share no key material; the one constant-time check of a presented secret |
-| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_`, `m_`, `o_`, `v_`, `w_`, `n_`, `k_`, `f_` and `a_` ids (executors draw `r_` ids) |
+| `coord-ids.js` | random `r_`, `e_`, `g_`, `c_`, `x_`, `s_`, `p_`, `i_`, `m_`, `o_`, `v_`, `w_`, `n_`, `k_`, `f_`, `a_`, `d_` and `h_` ids (executors draw `r_` ids); `idList()`, the strictly ascending id lists of decisions and reviews |
 | `coord-codes.js` | codes, request and recovery nonces, and the digests stored instead of them; request fingerprints (COORD §8.1, §10.1) |
 | `coord-authority.js` | SQL conditions for guards and post-conditions: role held, grant effective, last steward over `coord_effective_roles` (COORD §4.4, §5); a live restriction; the expected prior state of a lifecycle change (008D.1) |
 | `coord-voids.js` | the codes a restriction, suspension or permanent revocation voids, read from migration 0004's one definition: the guard's count, the effect, the post-condition and the redemption check (008D.1); no route uses it yet |
@@ -53,10 +53,14 @@ stylesheet `relay.css`; the worker serves the two pages at `/join` and `/pro` wi
 | `coord-decisions.js` | the one final scientific adjudication of an exact version (008E.3), with the domain's requirements (in the guard and before commit) and its records of the decision in the same batch (008E.4): `decideVersion`; no route uses it yet |
 | `executor-auth.js` | executor credentials (008F.1, COORD §4.10): the `plsx1` check, the minter, the actor check for a guard and its refusal precedence; it and `research-auth.js` import nothing from each other; no route uses it yet |
 | `coord-executors.js` | executor creation and revocation by a kind's stewards (008F.1): `createExecutor`, `revokeExecutor`; no route uses it yet |
-| `coord-effects.js` | the transactional outbox (008F.1): the fixed effect types and `outbox()`, the one statement a producing change adds; no production operation calls it |
+| `coord-effects.js` | the transactional outbox (008F.1): the fixed effect types and `outbox()`, the one statement a producing change adds; called by subject and version creation and the verification request (008F.3) |
 | `coord-execution.js` | execution (008F.2, COORD §4.11): `claimEffect`, `reportAttempt`, `observeEffect` by an executor credential, and the execution hold (`held`); no route uses it yet |
 | `coord-effect-controls.js` | a kind steward's control of effects (008F.2): `cancelEffect`, `requeueEffect`; no route uses it yet |
 | `coord-effect-reads.js` | authorized execution reads (008F.2): an executor's `listEffects` and `readEffect`, a steward's `executionReport`; no route uses them yet |
+| `coord-locators.js` | the locator classes (008F.3, COORD §4.12): `drive:file/<id>` for artifacts and snapshots, `drive:folder/<id>` for sources |
+| `coord-sources.js` | a project's authorized artifact source scope (008F.3): `assignSource`, `endSource`, by a steward of the project; no route uses it yet |
+| `coord-artifacts.js` | the verification request (008F.3): `requestVerification` (`artifact_verify`), the one path to retry or replace a verification; no route uses it yet |
+| `coord-snapshots.js` | snapshot verification (008F.3): an executor's `snapshotOrder`, `reportSnapshot` and `invalidateVerification`; no route uses it yet |
 
 ## Parking and forwarding
 
@@ -2589,6 +2593,55 @@ the post-conditions (the database knows only its caps). The executor's check bef
 cannot observe. An observation is an executor's attestation: a steward who kept an executor credential it created could
 attest through it (attributable to that executor and its creator, not prevented); executor credential custody is a
 production requirement.
+
+## Artifact sources, snapshot verification and evidence binding (008F.3)
+
+Migration 0010 (schema version 10) and four libraries on no route: `coord-locators.js`, `coord-sources.js`,
+`coord-artifacts.js`, `coord-snapshots.js`. The contract is COORD §4.12; these are implementation notes. Nothing calls
+Drive: `test/fake-drive.js` (LABELLED) is a synthetic Drive and the executor-side snapshot adapter.
+
+- **Locators.** `coord-locators.js` holds `DRIVE_FILE` (`drive:file/` and 20 to 80 of `[A-Za-z0-9_-]`) and
+  `DRIVE_FOLDER`; `coord-content.js` refuses other classes (`locator_unsupported`) and more than
+  `COORD.limits.artifacts` (25) references (`artifact_limit`) before any store call; 0010 refuses both for new rows.
+  `coord-content.js` still imports `canon.js` alone among the worker modules; it now also imports `config.js` and
+  `coord-locators.js` (canon test G6).
+- **Sources.** `assignSource` and `endSource` (5 statements each) by a steward of the project through an exact grant;
+  one live source per project and folder. `coord-sources.js` also exports `SOURCE_LIVE` (the guard condition,
+  `source_unassigned`) and `SOURCE_HELD` (its post-condition, of the project the event records), which
+  `coord-subjects.js` (only when the content declares references) and `coord-artifacts.js` add; 0010's
+  `coord_effects_snapshot_source` refuses a snapshot effect of a project with no live source. Not a replay check
+  (final review, COORD §4.12).
+- **Intent.** `coord-subjects.js` adds `outbox(['artifact_snapshot'])` when the content declares references (subject 13,
+  successor 11 statements; artifact-free unchanged). The snapshot part of `outbox()` writes an effect only for a
+  reference that needs one (no current verification, no live effect of another event) and fails closed on a change
+  naming no version. `requestVerification` (5) re-creates effects for the references that need them.
+- **Execution.** `snapshotOrder` (two reads) gives the executor its declaration and the project's live source for its own
+  open attempt, within its lease (a lapsed lease is `attempt_not_held`; final review). `reportSnapshot` (9) writes the verification, closes the attempt `succeeded` and the effect `done`;
+  `reportAttempt` refuses a snapshot success (`evidence_required`), and `observeEffect` a snapshot `present`. The claim's
+  applicability adds "no current verification". `invalidateVerification` (5) is an `effect_observe` naming
+  `verification_id`.
+- **Evidence.** Reviews and supersessions name `artifacts` (7 statements when not empty); decisions name `artifacts`
+  (9, 11 or 13 for an acceptance naming any). `coord-eligibility.js` holds `currentVerifications`, `VERIFIED`,
+  `boundToCurrent` and `sameSet` (moved from `coord-decisions.js`); `idList` moved to `coord-ids.js`. A list joins a
+  fingerprint only when not empty.
+- **Configuration.** `COORD.limits.artifacts` (25); terminal codes `source_unauthorized` and `snapshot_mismatch` added
+  to `COORD.execution.terminal`.
+- **Tests.** `coord-snapshots.test.js` (SN1–SN15: source authorization, integrity, the kernel's checks, observation-first
+  recovery, applicability, invalidation, transactions; the source access races, every substituted value of a
+  verification, temporary uncertainty against permanent invalidation), `coord-artifact-review.test.js` (AE1–AE11:
+  review and acceptance binding, the cap, the 13-statement maximum, integrity loss after acceptance, negative reviews),
+  `coord-artifact-sources.test.js` (AS1–AS5, AV1–AV10: sources, intent, the request, the live source required, racing
+  changes, consumed conditions), `coord-artifact-rules.test.js` (AX1–AX8: 0010 alone, including a differential check
+  that the two replaced shape rules accept and refuse what 0008's did for every earlier action, and the source rule).
+  The helper `coord-artifact-synthetic.js` (LABELLED) verifies through the real operations with honest synthetic
+  evidence. `fake-drive.js` (LABELLED) models moves, least-privilege reads, and transient against definitive read
+  failures; its adapter asks the kernel again before its read and checks the file again after it.
+  008F.1's outbox tests now use the real producer (EF3, EF6, EF8, EF9) or a LABELLED revise-decision carrier (EF5, EF12,
+  EF13), since one change has one outbox result.
+- **Evidence class.** node:sqlite and Node WebCrypto only; a synthetic Drive whose guarantees are assumptions (P8).
+  Nothing ran on workerd, deployed D1, Drive or KV. The relay never hashes external bytes; a verification is an
+  executor's attestation, and the provider race that repeated checks narrow is closed only by least-privilege access
+  at the provider (COORD §4.12, §15).
 
 ## Limits
 

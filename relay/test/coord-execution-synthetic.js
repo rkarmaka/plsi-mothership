@@ -13,6 +13,7 @@ import { countedAssertion, postAssertion, protectedChange } from '../public/_wor
 import { stmt } from '../public/_worker.js/coord-store.js';
 import { newId } from '../public/_worker.js/coord-ids.js';
 import { outbox } from '../public/_worker.js/coord-effects.js';
+import { assignSource } from '../public/_worker.js/coord-sources.js';
 import { claimEffect, observeEffect, reportAttempt } from '../public/_worker.js/coord-execution.js';
 import { cancelEffect, requeueEffect } from '../public/_worker.js/coord-effect-controls.js';
 import { executionReport, listEffects, readEffect } from '../public/_worker.js/coord-effect-reads.js';
@@ -193,15 +194,17 @@ export async function execWorld(options) {
 }
 export const effectOf = (d1, f) => get(d1, 'SELECT * FROM coord_effects WHERE id = ?1', f);
 export const attemptOf = (d1, a) => get(d1, 'SELECT * FROM coord_effect_attempts WHERE id = ?1', a);
-// LABELLED: an artifact_snapshot effect of a fresh subject's first version (subject creation registered as its producer
-// in this test store); [effect, project, subject, version].
+// An artifact_snapshot effect of a fresh subject's first version: [effect, project, subject, version]. Since 008F.3
+// subject creation is a production producer (migration 0010), so no test registration or added outbox is needed (until
+// then, a LABELLED registration and producing() wrapper made it); the project gets its authorized source first, from
+// the kind's first steward A (008F.3 final review: no artifact-bearing version without a live source).
 export async function snapshotEffect(d1) {
-  if (!count(d1, 'coord_effect_producers', "type = 'artifact_snapshot'")) registerProducer(d1, 'artifact_snapshot', 'subject_create');
   const p = await project(d1, B);
+  await applied(assignSource(d1, await cred(A), { kind: K.owned, project_id: p,
+    folder: `drive:folder/${sha(`synthetic source of ${p}`).slice(0, 28)}`, grant_id: d1.grants.owned, nonce: nonce() }));
   const ref = { name: 'a1.csv', locator: `drive:file/${'A'.repeat(20)}`, bytes_sha256: '1'.repeat(64), bytes: 7,
     media_type: 'text/csv' };
-  const out = await applied(subjectS(d1, B, p, doc({ title: `t${nonce()}`, artifacts: [ref] }),
-    { binding: producing(d1, [outbox(['artifact_snapshot'])]) }));
+  const out = await applied(subjectS(d1, B, p, doc({ title: `t${nonce()}`, artifacts: [ref] })));
   const g = get(d1, "SELECT id FROM coord_effects WHERE type = 'artifact_snapshot' AND version_id = ?1", out.version_id).id;
   return [g, p, out.subject_id, out.version_id];
 }

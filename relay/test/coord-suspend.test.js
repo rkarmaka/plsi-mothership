@@ -47,7 +47,8 @@ const UNKNOWN = refused('outcome_unknown');
 // No scope, role, code, grant or restriction on an operator event, and no project field (migration 0005, 008E.1a).
 const NO_SCOPE_FIELDS = Object.freeze({ kind: null, role: null, code_id: null, grant_id: null, restriction_id: null,
   project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
-  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
+  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
+    verification_id: null });
 
 const b64 = (s) => Buffer.from(s).toString('base64url');
 const mac = (msg) => createHmac('sha256', Buffer.from(RS, 'hex')).update(msg).digest('base64url');

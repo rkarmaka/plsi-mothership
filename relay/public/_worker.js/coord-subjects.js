@@ -1,6 +1,12 @@
 // Scientific subjects and immutable versions (contracts/COORD.md §4.7, §10.1; 008E.2; 008E Phase A D-E5 to D-E9). No
 // route uses it yet. Internal records only: nothing here reviews, consents, decides, publishes, fetches an artifact or
 // writes to Drive.
+// - Artifact intent (008F.3, decided 2026-12-17): a version whose content declares external artifacts writes, in its
+//   own batch, one artifact_snapshot effect per reference (coord-effects.js; migration 0010 registers both operations
+//   as producers), so the version and the intent to verify its declarations commit together or not at all. The effect
+//   copies the declaration; nothing here reads a locator or decides whether a file may be read. Such a version needs
+//   the project's live authorized source, checked in the transaction (source_unassigned; 008F.3 final review,
+//   coord-sources.js); an artifact-free version needs none. The source is a consumed condition, never a replay check.
 // - createSubject: a new subject in a project, with its version 1. createVersion: the next version of a subject, naming
 //   the exact version it follows (`parent`), which must still be the subject's head. A correction is a new version:
 //   nothing is ever updated, deleted or merged, and history is linear (migration 0007).
@@ -35,7 +41,7 @@
 // Each operation is one protected change (coord-op.js) in the kind's scope: the runner checks the exact schema, the
 // registered kind and the caller's current credential, active and unrestricted there. The project must be of that kind
 // (project_not_found otherwise). Statements: 11 for a subject (subject, version, content and contributors: four
-// effects), 9 for a version (three effects).
+// effects), 9 for a version (three effects); 2 more with the outbox when the content declares artifacts (13, 11).
 // Replays (§10.1): the identical request after a commit is answered from its event, naming its own subject and
 // version, while the runner's checks hold and the caller may still author in the project. The parent, the head and the
 // contributors' eligibility were consumed by the change and are never replay checks. A replay creates nothing and moves
@@ -48,6 +54,8 @@ import { isId, newId } from './coord-ids.js';
 import { restrictedIn } from './coord-authority.js';
 import { allowed, domainFor } from './coord-domains.js';
 import { validatedContent } from './coord-content.js';
+import { outbox } from './coord-effects.js';
+import { SOURCE_HELD, SOURCE_LIVE } from './coord-sources.js';
 import { actorCheck } from './research-auth.js';
 
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
@@ -151,6 +159,14 @@ const written = (n) => [
 const shared = (content, list) => ({ digest: content.digest, artifacts: content.artifacts, content: content.value,
   ...Object.fromEntries(content.pieces.map((piece, i) => [`piece${i}`, piece])),
   contributors: JSON.stringify(list), count: list.length + 1 });
+// (008F.3) The outbox of a version declaring artifacts: the project's live source (source_unassigned, before the id
+// checks; coord-sources.js), its snapshot effects, the guard's id check and the post-conditions that the source is
+// still live and the effects are exactly those; nothing for a version declaring none, which needs no source.
+const intent = (content) => {
+  const box = content.artifacts ? outbox(['artifact_snapshot']) : null;
+  return { values: box ? box.values : {}, source: box ? [SOURCE_LIVE] : [], checks: box ? box.checks : [],
+    effects: box ? [box.effect] : [], post: box ? [SOURCE_HELD, ...box.post] : [] };
+};
 const done = (result) => answered(result, result.ok ? { replay: result.outcome === 'replayed',
   kind: result.event.kind, project_id: result.event.project_id, subject_id: result.event.subject_id,
   version_id: result.event.version_id, digest: result.event.digest } : {});
@@ -161,29 +177,32 @@ const done = (result) => answered(result, result.ok ? { replay: result.outcome =
 // domain), contributor_limit, then content_too_large, content_invalid, artifact_invalid, artifacts_unsupported
 // (coord-content.js), then contributor_ineligible (a domain that attributes nobody). Then the runner's refusals, then,
 // in order: project_not_found; not_permitted (the author menu; also on a replay); contributor_ineligible;
-// id_collision. External on success: {ok, replay, kind, project_id, subject_id, version_id, digest}.
+// source_unassigned (the content declares artifacts and the project has no live source); id_collision. External on
+// success: {ok, replay, kind, project_id, subject_id, version_id, digest}.
 export async function createSubject(binding, domains, cred, input) {
   const [stop, domain, content, list] = await begun(domains, input, FIELDS.subject, () => true);
   if (stop) return stop;
   const { kind, project_id: projectId, nonce } = input;
-  const values = { project_id: projectId, subject_id: newId('o'), version_id: newId('v'), ...shared(content, list) };
+  const box = intent(content);
+  const values = { project_id: projectId, subject_id: newId('o'), version_id: newId('v'), ...shared(content, list),
+    ...box.values };
   const result = await protectedChange(binding, {
     action: 'subject_create', by: actorCheck(cred, { scope: 'kind', kind }), nonce,
     params: { project_id: projectId, digest: values.digest, contributors: values.contributors },
     values, from: [PROJECT],
     event: { project_id: 'p.id', subject_id: '@subject_id', version_id: '@version_id', digest: '@digest' },
-    checks: [FOUND, author(domain), ELIGIBLE,
+    checks: [FOUND, author(domain), ELIGIBLE, ...box.source,
       { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_subjects WHERE id = @subject_id) '
-        + 'AND NOT EXISTS (SELECT 1 FROM coord_versions WHERE id = @version_id)' }],
+        + 'AND NOT EXISTS (SELECT 1 FROM coord_versions WHERE id = @version_id)' }, ...box.checks],
     effects: [
       { rows: 1, sql: 'INSERT INTO coord_subjects (id, project_id, created_by, created_at, create_event) '
         + `SELECT ev.subject_id, ev.project_id, ev.actor, ev.at, ev.id FROM ${CURRENT}` },
-      version('1', 'NULL'), CONTENT, contributors(list)],
+      version('1', 'NULL'), CONTENT, contributors(list), ...box.effects],
     // Before commit: this event's subject is the caller's, in the project, and its version is number 1 (also below).
     post: ['EXISTS (SELECT 1 FROM coord_subjects AS s JOIN coord_events AS ev ON s.create_event = ev.id '
       + `JOIN coord_versions AS v ON v.subject_id = s.id AND v.create_event = ev.id WHERE ${THIS} `
       + 'AND s.id = @subject_id AND s.project_id = @project_id AND s.created_by = @actor_rid AND s.created_at = ev.at '
-      + 'AND v.id = @version_id AND v.n = 1 AND v.parent IS NULL)', ...written(content.pieces.length)],
+      + 'AND v.id = @version_id AND v.n = 1 AND v.parent IS NULL)', ...written(content.pieces.length), ...box.post],
   });
   return done(result);
 }
@@ -194,15 +213,17 @@ export async function createSubject(binding, domains, cred, input) {
 // a replay); subject_not_found (unknown, or of another project); version_not_found (parent unknown, or of another
 // subject); state_changed (parent is no longer the head); rejection_final (the domain denies a successor of a rejected
 // version, and parent was rejected); contributor_ineligible; no_change (same digest, creator and attributed
-// contributors as the parent); id_collision. A successor the guard failed to refuse under 'deny' aborts before commit:
+// contributors as the parent); source_unassigned (as for createSubject); id_collision. A successor the guard failed to
+// refuse under 'deny', or one declaring artifacts without a live source, aborts before commit:
 // outcome_unknown, nothing written. External on success: {ok, replay, kind, project_id, subject_id, version_id, digest}.
 export async function createVersion(binding, domains, cred, input) {
   const [stop, domain, content, list] = await begun(domains, input, FIELDS.version,
     (i) => isId('o', i.subject_id) && isId('v', i.parent));
   if (stop) return stop;
   const { kind, project_id: projectId, subject_id: subjectId, parent, nonce } = input;
+  const box = intent(content);
   const values = { project_id: projectId, subject_id: subjectId, parent, version_id: newId('v'),
-    ...shared(content, list) };
+    ...shared(content, list), ...box.values };
   const result = await protectedChange(binding, {
     action: 'version_create', by: actorCheck(cred, { scope: 'kind', kind }), nonce,
     params: { project_id: projectId, subject_id: subjectId, parent, digest: values.digest,
@@ -220,14 +241,16 @@ export async function createVersion(binding, domains, cred, input) {
       { error: 'no_change', sql: 'NOT (q.digest = @digest AND q.created_by = @actor_rid AND q.contributors = @count '
         + 'AND NOT EXISTS (SELECT 1 FROM json_each(@contributors) AS j WHERE NOT EXISTS (SELECT 1 '
         + 'FROM coord_version_contributors AS c WHERE c.version_id = q.id AND c.rid = j.value '
-        + "AND c.source = 'attributed')))" },
-      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_versions WHERE id = @version_id)' }],
-    effects: [version('(SELECT n + 1 FROM coord_versions WHERE id = @parent)', '@parent'), CONTENT, contributors(list)],
+        + "AND c.source = 'attributed')))" }, ...box.source,
+      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_versions WHERE id = @version_id)' },
+      ...box.checks],
+    effects: [version('(SELECT n + 1 FROM coord_versions WHERE id = @parent)', '@parent'), CONTENT, contributors(list),
+      ...box.effects],
     // Before commit: this event's version follows the parent directly (also as above), and under 'deny' its parent was
     // not rejected.
     post: ['EXISTS (SELECT 1 FROM coord_versions AS v JOIN coord_versions AS q ON q.id = v.parent '
       + 'WHERE v.id = @version_id AND v.parent = @parent AND q.subject_id = @subject_id AND v.n = q.n + 1)',
-    ...written(content.pieces.length), ...(domain.after_rejection === 'allow' ? [] : [FINAL_HELD])],
+    ...written(content.pieces.length), ...(domain.after_rejection === 'allow' ? [] : [FINAL_HELD]), ...box.post],
   });
   return done(result);
 }

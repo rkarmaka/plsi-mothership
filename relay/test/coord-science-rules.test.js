@@ -15,6 +15,7 @@ import * as states from './coord-states.js';
 import { newId } from '../public/_worker.js/coord-ids.js';
 import { SCHEMA_VERSION } from '../public/_worker.js/coord.js';
 import { leaveProject } from '../public/_worker.js/coord-membership.js';
+import { snapshotter, sourced, verifyAll, withRefs } from './coord-artifact-synthetic.js';
 import { A, B, C, D, DOMAINS, E, F, G, K, S, applied, appoint, appointP, consentC, cred, decideD, digestOf, doc, get, member,
   nonce, project, reviewers, reviewR, revokeP, rows, subjectS, supersedeR, versionS, world } from './coord-synthetic.js';
 
@@ -71,7 +72,7 @@ const MSG = {
   kFresh: 'coord_decisions: id or event already used', kMatch: 'coord_decisions: a new decision matches',
   kHead: 'coord_decisions: only the head version', kAuth: 'coord_decisions: the decider acts under',
   kIndep: 'coord_decisions: the decider is neither', kEvidence: 'coord_decisions: a decision records its moderation revision',
-  kArt: 'coord_decisions: a version with external artifacts', kFixed: 'coord_decisions: never changed',
+  kArt: 'coord_decisions: an acceptance and its reviews bind the current verification', kFixed: 'coord_decisions: never changed',
   kDelete: 'coord_decisions: never deleted', check: 'CHECK constraint failed', fk: 'FOREIGN KEY constraint failed',
   unique: 'UNIQUE constraint failed',
 };
@@ -546,9 +547,10 @@ test('DX8 decisions: one per version, its event, the head, an effective independ
   const wD = (await applied(reviewR(d1, D, p, v1, gD))).review_id;
   const cB = (await applied(consentC(d1, B, p, v1))).consent_id;
   // Each attempt writes its own decision event (one per version) inside the rolled-back change.
-  const attempt = (v, r, g, { ev: evOver = {}, row = {}, evidence = [], project_id: pid = p } = {}) => () => {
+  const attempt = (v, r, g, { ev: evOver = {}, row = {}, evidence = [], artifacts = [], project_id: pid = p } = {}) => () => {
     const ev = decisionEvent(d1, pid, v, r, g, evOver);
     for (const x2 of evidence) insertRow(d1, 'coord_decision_evidence', { decide_event: ev.id, review_id: null, consent_id: null, ...x2 });
+    for (const h of artifacts) insertRow(d1, 'coord_decision_artifacts', { decide_event: ev.id, verification_id: h });
     insertRow(d1, 'coord_decisions', decisionFrom(ev, row));
   };
   accepts(d1, attempt(v1, F, gF), 'a rejection');
@@ -619,17 +621,22 @@ test('DX8 decisions: one per version, its event, the head, an effective independ
     refusedBy(d1, MSG.kFixed, () => d1.raw.exec(`UPDATE coord_decisions SET ${set}`), set);
   }
   refusedBy(d1, MSG.kDelete, () => d1.raw.exec('DELETE FROM coord_decisions'), 'delete');
-  // The head only; D-E9: a version with external artifacts is never accepted, a rejection allowed.
+  // The head only. D-E9 as 008F.3 (0010) replaced 0008's refusal: an acceptance of a version declaring artifacts counts
+  // the current verification of each (here LABELLED synthetic evidence, coord-artifact-synthetic.js), as its reviews
+  // bind; without that evidence it is refused; a rejection needs none.
   const s = await applied(subjectS(d1, B, p, doc({ title: 'first' })));
   await applied(versionS(d1, B, p, s.subject_id, s.version_id, doc({ title: 'next' })));
   refusedBy(d1, MSG.kHead, attempt(s.version_id, F, gF), 'a superseded version');
-  const t = await applied(subjectS(d1, B, p, doc({ title: 'data', artifacts: [{ name: 'b.csv', locator: 'x:z',
-    bytes_sha256: 'ef'.repeat(32), bytes: 2, media_type: 'text/csv' }] })));
+  await sourced(d1, p); // 008F.3 final review: before the artifact-bearing version (once after it)
+  const t = await applied(subjectS(d1, B, p, withRefs(1, { title: 'data' })));
+  const [ht] = await verifyAll(d1, t.version_id, await snapshotter(d1));
   const wt = (await applied(reviewR(d1, D, p, t.version_id, gD))).review_id;
   const ct = (await applied(consentC(d1, B, p, t.version_id))).consent_id;
-  const art = (outcome) => attempt(t.version_id, A, gA, outcome === 'accept' ? { evidence: [{ review_id: wt }, { consent_id: ct }],
-    row: { outcome, reason: null, reviews: 1, consents: 1 } } : {});
+  const art = (outcome, artifacts = []) => attempt(t.version_id, A, gA, outcome === 'accept' ? { evidence: [{ review_id: wt },
+    { consent_id: ct }], artifacts, row: { outcome, reason: null, reviews: 1, consents: 1 } } : { artifacts });
   refusedBy(d1, MSG.kArt, art('accept'), 'artifacts');
+  accepts(d1, art('accept', [ht]), 'an acceptance counting its verification');
+  refusedBy(d1, MSG.kArt, art('reject', [ht]), 'a rejection counting a verification');
   accepts(d1, art('reject'), 'a rejection of it');
 });
 

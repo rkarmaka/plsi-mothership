@@ -4,14 +4,14 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-17, 008F.2).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-17, 008F.3).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0009 (schema version 9): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), executors and their effect types, the effect-producer registry (empty), external effects, execution attempts and observations with every lifecycle rule (§4.10), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration and integration (§4.1, §4.7, §4.9: a domain's menus and choices, its successor policy, its requirements of a decision and its records of a decision; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; executor-credential verification, its minter and its actor check (§4.10); the outbox statement builder, used by no production operation (§4.10); the deployment-level execution hold (§4.11); request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8); executor creation and revocation (§4.10); effect claims, attempt reports and observations, and the stewards' cancellation and requeue of effects (§4.11); the executor's execution reads and the stewards' execution report (§4.11) |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0010 (schema version 10): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), executors and their effect types, the effect-producer registry (0010 registers the three snapshot producers), external effects, execution attempts and observations with every lifecycle rule (§4.10), project artifact source scopes, artifact verifications and the review and decision artifact evidence (§4.12), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration and integration (§4.1, §4.7, §4.9: a domain's menus and choices, its successor policy, its requirements of a decision and its records of a decision; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; executor-credential verification, its minter and its actor check (§4.10); the outbox statement builder, used by subject and version creation and the verification request (§4.10, §4.12); the deployment-level execution hold (§4.11); request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8); executor creation and revocation (§4.10); effect claims, attempt reports and observations, and the stewards' cancellation and requeue of effects (§4.11); the executor's execution reads and the stewards' execution report (§4.11); source scope assignment and end, the verification request, the snapshot order, the verified report and the invalidation of a verification (§4.12) |
 | Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
 | Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision; subjects, version heads, versions with their content and contributors; reviews, consents and whether each still counts, the moderation and consent revisions, the qualifying evidence and decisions), and audit reads (O13) |
-| Not implemented: kernel and services | every effect producer, artifact verification, current publication eligibility, publication, retraction and external withdrawal effects (008F.3, 008F.4), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
+| Not implemented: kernel and services | a real Drive adapter and its protected snapshot location (§4.12, P8), renewed integrity evidence of an accepted version, current publication eligibility, publication, retraction and external withdrawal effects (008F.4), project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
 | Not verified on the platform | nothing has run on workerd or on deployed D1. Every [VERIFY] item and gates P1, P2 and P5 (§15) are open; concurrency is shown only by sequential interleaving on node:sqlite |
 | Not configured | `relay/wrangler.toml` binds no `COORD_DB`, no COORD migration has been applied to any D1 database, and `RESEARCH_TOKEN_SECRET`, `COORD_BOOTSTRAP_SECRET`, `COORD_OPERATOR_SECRET` and `COORD_EXECUTOR_SECRET` are set in no environment. Without the binding every COORD path answers 503 `coord_not_configured` |
 
@@ -528,9 +528,11 @@ The subject-independent scientific record (migration 0007, `relay/public/_worker
   choice allows it. A reference and its expected digest are declarations, covered by the content digest; they are not a
   verified digest, an immutable snapshot or verified availability, and no field can claim any of those. The relay
   fetches, freezes and verifies nothing. A locator is an unverified reference, never an instruction to fetch or trust a
-  resource; trusted locator handling, access control and snapshot verification are 008F. References change only with a
-  new version. The version records how many references it declares, and a version that declares any cannot be
-  scientifically accepted until the verification of 008F exists (enforced by 008E.3).
+  resource. References change only with a new version. The version records how many references it declares. Since
+  008F.3 (§4.12): a new version declares at most 25, each locator of the one class `drive:file/<id>`
+  (`artifact_limit`, `locator_unsupported`; until then any printable-ASCII locator was accepted as opaque); its creation
+  requires the project's live authorized source (`source_unassigned`; 008F.3 final review) and writes one snapshot effect
+  per reference; and it is reviewed and accepted only on the current verification of each.
 - **Expected state and replays (§10.1).** A version names its exact parent, compared with the head inside the
   transaction (`state_changed` when another version came first), so a request built on version A never becomes a
   successor of version B; the database's uniqueness rules refuse a second successor on their own. `no_change`
@@ -613,7 +615,8 @@ publication, retraction, external withdrawal effect, artifact verification or ou
   - at least the domain's number (1 to 5) of distinct qualifying reviewers other than the decider, the two-person rule
     holding in every kind;
   - every required consent;
-  - a version declaring no external artifact (D-E9: `artifacts_unverified` until 008F).
+  - for a version declaring external artifacts, the current verification of each, named exactly, with every counted
+    review bound to that set (008F.3, §4.12; until then no such version was accepted).
 
   A domain may add requirements of a decision and records of it in the same batch (§4.9); neither changes these rules.
 - **Exact state (§10.1).** A decision binds the version's moderation revision (its review records, consents and consent
@@ -715,7 +718,8 @@ How a registered domain joins the shared kernel (`relay/public/_worker.js/coord-
 The decisions and their refinements are recorded outside this repository
 (`plsi-investigations/consolidation-06/008F-phase-a-decisions.md`). Migration 0009 holds the schema of 008F.1 and
 008F.2. The operations that claim, report, observe, cancel and requeue are 008F.2's (§4.11); artifact verification is
-008F.3's and publication 008F.4's. No production operation creates an effect yet.
+008F.3's (§4.12: migration 0010 registers subject and version creation and `artifact_verify` as the producers of
+`artifact_snapshot`) and publication 008F.4's.
 
 **The executor principal (F1).**
 - An executor is a row of `coord_executors`: never a research identity, a role or a role holder. There is no executor
@@ -929,8 +933,10 @@ of effects; its conditions join the change's one post-condition statement.
   without a new migration; the execution hold; retry classes and backoff; observe-first resolution, including the
   attempts left open by a revoked or expired executor; leases shortened to the executor's lifetime; the executor's
   authorized reads and the stewards' execution report; synthetic provider adapters; lost-response and race tests.
-- **008F.3.** The artifact-scope authorization of a source file before any read, snapshots of the exact bytes hashed,
-  reviews bound to exact verification evidence, and the forward replacement of `coord_decisions_artifacts`.
+- **008F.3.** Done locally (§4.12): project source scopes and their authorization before any read, snapshot intent with
+  each version, snapshots of the exact bytes hashed and independently read back, verification records and their
+  invalidation, reviews and acceptances bound to exact verification evidence, and the forward replacement of
+  `coord_decisions_artifacts`.
 - **008F.4.** Publication records, atomic withdrawal with corrective intent, F14, F15, monotonic generations and a
   platform-verified guard against stale pointer updates.
 - **Restore (F17).** The runbook stops claims, quiesces executors, accounts for in-flight provider operations and
@@ -953,7 +959,7 @@ the runner's checks (exact schema, registered kind, current credential), then th
 | Operation | Principal | Input (exactly) | Refusals after the form and the runner's | Answer | Statements |
 |---|---|---|---|---|---|
 | `claimEffect(binding, env, cred, input)` | executor | `{kind, effect_id, attempts, nonce}`: the attempt count expected | before the store: `bad_request`, `execution_held`; then `effect_not_found` (also on a replay), `effect_unsupported`, `state_changed`, `attempts_exhausted`, `effect_not_due`, `id_collision` | `{ok, replay, kind, effect_id, state, attempt}`: `claimed` with `{attempt_id, n, claimed_at, expires_at}`, or `cancelled` with `null` when no longer applicable | 7 |
-| `reportAttempt(binding, cred, input)` | executor | `{kind, effect_id, attempt_id, outcome, failure, external_ref, nonce}` | `effect_not_found` (also on a replay), `attempt_stale`, `not_attempt_owner`, `attempt_closed` | `{ok, replay, kind, effect_id, attempt_id, outcome}` | 7 |
+| `reportAttempt(binding, cred, input)` | executor | `{kind, effect_id, attempt_id, outcome, failure, external_ref, nonce}` | `effect_not_found` (also on a replay), `attempt_stale`, `not_attempt_owner`, `attempt_closed`, `evidence_required` (an `artifact_snapshot` succeeded: 008F.3, §4.12) | `{ok, replay, kind, effect_id, attempt_id, outcome}` | 7 |
 | `observeEffect(binding, cred, input)` | executor | `{kind, effect_id, attempt_id, state, result, external_ref, detail, nonce}` | `effect_not_found` (also on a replay), `attempt_stale`, `state_changed`, `lease_active`, `observation_unsupported`, `attempts_exhausted` | `{ok, replay, kind, effect_id, attempt_id, result}` | 9 (a lapse) or 7 |
 | `cancelEffect(binding, cred, input)` | steward | `{kind, effect_id, state, attempts, nonce}`: `state` `pending` or `blocked` | `not_steward` (also on a replay), `effect_not_found`, `state_changed` | `{ok, replay, kind, effect_id, state: 'cancelled'}` | 5 |
 | `requeueEffect(binding, env, cred, input)` | steward | `{kind, effect_id, attempts, nonce}` | before the store: `bad_request`, `execution_held`; then `not_steward` (also on a replay), `effect_not_found`, `state_changed`, `attempts_exhausted` | `{ok, replay, kind, effect_id, state: 'pending'}` | 5 |
@@ -970,7 +976,7 @@ credential is required, nor the reverse (both throw before anything is sent).
 | From | Operation | To | Policy |
 |---|---|---|---|
 | `pending` | claim | `claimed` | expected attempt count; due (`not_before ≤ now`); fewer than `COORD.execution.attempts` (5) attempts; a type with an execution definition (`artifact_snapshot`, `projection_sync`); applicable |
-| `pending` | claim | `cancelled` (`inapplicable`) | an `artifact_snapshot` whose version is no longer its subject's undecided head (Phase A §4.2; 008F.3 adds "and its reference has no current verification"); no attempt; the event names none |
+| `pending` | claim | `cancelled` (`inapplicable`) | an `artifact_snapshot` whose version is no longer its subject's undecided head (Phase A §4.2), or whose reference has a current verification (008F.3, §4.12); no attempt; the event names none |
 | `claimed` | report | `done`, `unknown`, `failed` (the code), `pending` (backoff) | the caller's own current, open attempt; a retryable code before the last attempt retries, otherwise the effect fails with the code |
 | `claimed`, lease ended | observe | `done`, `pending` (backoff) or `failed` (`attempts_exhausted`), `blocked` (the finding) | the attempt closes `lapsed`; by any live executor of the kind holding the type |
 | `unknown` | observe | as above | the attempt keeps its `unknown` outcome |
@@ -1073,8 +1079,8 @@ observation moves the effect; there is no record-only observation and no repeate
 - `present` resolves to `done`; `absent` to `pending` after the backoff, or `failed` (`attempts_exhausted`) on the
   fifth attempt; `conflict`, `duplicate` and `drift` to `blocked`, for a steward.
 - A done `projection_sync` found absent or drifted is pending again at once; a done snapshot is not reopened here (its
-  drift is 008F.3's verification matter); `present`, `conflict` and `duplicate` on a done effect are
-  `observation_unsupported`.
+  drift is 008F.3's verification matter, §4.12); `present`, `conflict` and `duplicate` on a done effect are
+  `observation_unsupported`; so is `present` on any `artifact_snapshot` (008F.3: done only through its evidence).
 - There is no `uncertain` result: schema 9 has none, and an uncertain finding is never recorded as a definite one.
   An adapter that cannot tell records nothing, and the effect stays `claimed` (lease ended) or `unknown`, unclaimable,
   visible in the stewards' report, until a later observation can tell. No steward path out of `unknown` exists (by
@@ -1216,6 +1222,333 @@ Unchanged by the final review.
 providers whose guarantees are assumptions. Concurrency is shown by serialized transactions (a competitor committed
 between a request's building and its batch), never by deployed D1 (P2). Nothing ran on workerd, deployed D1, Drive or
 KV.
+
+### 4.12 Artifact sources, snapshot verification and evidence binding [POLICY, 008F Phase A F7 to F10 and the 008F.3 decisions (2026-12-17); local since 008F.3]
+
+Migration 0010 (schema version 10; precondition: exactly version 9; 0001 to 0009 byte for byte) and the libraries
+`coord-locators.js`, `coord-sources.js`, `coord-artifacts.js` and `coord-snapshots.js`, with narrow changes to
+`coord-content.js`, `coord-subjects.js`, `coord-effects.js`, `coord-execution.js`, `coord-reviews.js`,
+`coord-decisions.js` and `coord-eligibility.js`. No route, no Drive call: the tests drive a synthetic Drive
+(`relay/test/fake-drive.js`, LABELLED) whose guarantees are assumptions. Publication, projection and consent are
+unchanged (008F.4).
+
+**Decisions (2026-12-17, all as recommended).**
+- A project's artifact source scope is assigned and ended only by an identity acting under an effective steward grant
+  covering the project (of its kind or of the project), named exactly. Owners, members, authors, reviewers and executors
+  assign nothing.
+- The scope is one Drive folder (`drive:folder/<id>`): one live source per project, and a folder live for one project
+  at a time, across kinds. A file is in scope when its single parent is exactly that folder (no ancestor walk, no
+  shortcut). A change is an end, then a new assignment.
+- Snapshot intent is written by subject and version creation, one `artifact_snapshot` effect per declared reference, in
+  the version's own batch; `artifact_verify` re-creates effects, only for references with neither a current
+  verification nor a live snapshot effect: the one path to retry or replace a verification without changing the
+  declaration.
+- A snapshot written whose outcome is unknown, or whose lease lapsed, is never `present` (a snapshot is `done` only
+  through its recorded evidence): the executor records `conflict` (`partial`), the effect is `blocked`, a steward
+  requeues, and a fresh attempt re-checks the scope, re-reads and re-hashes the source, and reuses the tagged snapshot
+  only when it reads back as those bytes.
+
+**Final review (2026-12-17).** The implementation choices disclosed for review are approved: failures as attempt codes
+with the two terminal codes added, the invalidation as an `effect_observe` naming `verification_id`, the locator class
+and the cap enforced before the store, the artifact lists as required fields joining a fingerprint only when not empty,
+and `integrity_unverifiable` as clarified below. So are: one authorized live folder per project, exclusive across
+projects and kinds, assigned through an exact effective steward grant; the strict `drive:file/<id>` class; at most 25
+artifacts per version; atomic snapshot effect creation; the explicit `artifact_verify` retry; exact verification
+evidence; reviews bound to the complete current verification set, and their reaffirmation after a replacement;
+artifact-bearing acceptance; permanent historical decisions; no compensating publication effect before 008F.4. The two
+open policies are resolved:
+- **A live source is mandatory** before an artifact-bearing subject and its first version, an artifact-bearing
+  successor, or a verification request is created (below, Source scopes). Nothing else needs one.
+- **Accepted versions:** rechecking evidence is not replacing it; a replacement never inherits an acceptance; renewed
+  approval on replacement evidence takes a new version and a new adjudication (below, Accepted versions and integrity
+  renewal).
+
+**Locators and declarations.**
+- One locator class for an artifact and for a snapshot: `drive:file/` and a Drive file id of 20 to 80 of
+  `[A-Za-z0-9_-]`, matched exactly and case for case (no URL, query, fragment, path, traversal, encoding, whitespace or
+  other provider). One class for a source: `drive:folder/` and a folder id of the same form. A locator is mapped by the
+  executor to a provider call by id and never fetched as a URL. A valid locator authorizes nothing.
+- A new version declares at most 25 references (`COORD.limits.artifacts`): `artifact_limit` before anything is sent,
+  and 0010 caps a new version row at 25. Each locator of new content must be of the class: `locator_unsupported` before
+  anything is sent, and 0010 refuses new content otherwise. Declarations are never rewritten: the declared digest and
+  size are part of the immutable content and its digest.
+- **Compatibility.** Until 008F.3 a locator was any 1 to 512 printable ASCII characters and accepted as opaque text.
+  New content with another class is now refused. Committed versions keep their content byte for byte; one with another
+  class, or with more than 25 references, gets no snapshot effect (`artifact_verify` refuses it `locator_unsupported`
+  or `artifact_limit`, and 0009 refuses another class in an effect), so it is never verified, never reviewed with a
+  verdict and never accepted; a successor with drive locators is the remedy. No such version exists outside tests.
+
+**Source scopes (`coord_artifact_sources`, `d_`).**
+
+| Operation | Input (exactly) | Refusals after the form and the runner's | Answer | Statements |
+|---|---|---|---|---|
+| `assignSource(binding, cred, input)` | `{kind, project_id, folder, grant_id, nonce}` | `not_steward` (also on a replay; also with no such project), `project_not_found`, `source_assigned` (a live source exists: end it first), `folder_taken` (the folder is another project's live source), `id_collision` | `{ok, replay, kind, project_id, source_id, folder}` | 5 |
+| `endSource(binding, cred, input)` | `{kind, project_id, source_id, grant_id, nonce}` | `not_steward` (also on a replay), `project_not_found`, `source_not_found` (unknown or another project's), `source_ended` | `{ok, replay, kind, project_id, source_id}` | 5 |
+
+0010 binds each record to its event (`artifact_source_assign`, `artifact_source_end`: project, kind, actor, exact
+grant, time), requires the grant to be the actor's effective steward grant covering the project, keeps one live source
+per project and per folder (a fresh rule before conflict resolution, and partial unique indexes), fixes every field but
+the end, ends once, and never deletes. An end names its source by immutable id, so a stale end never ends a
+replacement.
+
+**Live source required (final review).** `createSubject` and `createVersion` with content declaring references, and
+`requestVerification`, require the project's live authorized source, read inside the change's own transaction:
+`source_unassigned`, after the caller's authority and each operation's other checks (the contributors' eligibility,
+`no_change`), before `id_collision`. A post-condition written independently (of the project the event records) requires it again before
+commit, and 0010 refuses any `artifact_snapshot` effect of a project without a live source of its kind
+(`coord_effects_snapshot_source`). The source is a consumed condition, never a replay check: a committed creation or
+request is acknowledged from its event after its source ended or was replaced. Nothing else needs a source: creating a
+project or an artifact-free version (11 and 9 statements, as before), reviewing or deciding verified material, keeping
+or invalidating a verification already recorded. Ending a source changes no effect, verification, review or decision:
+a pending effect of a version created before the end gets an order naming no source, and the executor refuses it
+without a provider call (`source_unauthorized`). A live source authorizes no file: it is the scope the executor checks
+each file against before reading it. The checks add no statement (one guard condition, one post-condition in the
+existing assertion). Racing changes are serialized: an end committed before the change's batch leaves it refused, and
+an assignment or replacement committed before it lets it apply against the new source (`coord-artifact-sources.test.js`
+AV7 to AV10).
+
+**Snapshot intent.**
+- `createSubject` and `createVersion` add the outbox of `artifact_snapshot` (§4.10) when the content declares
+  references, with the live source required (above): one effect per reference, at the id drawn for its position,
+  copying the declaration, in the version's own batch (13 and 11 statements; artifact-free creation stays 11 and 9). A
+  failure at any statement, or a defective outbox statement, leaves neither the version nor an effect; a replay writes
+  nothing. 0010 registers `subject_create`, `version_create` and `artifact_verify` as the producers of
+  `artifact_snapshot` (nothing else produces).
+- A reference has at most one live (`pending`, `claimed`, `unknown`, `blocked`) snapshot effect, and none while it has
+  a current verification (0010: a fresh rule and a partial unique index). The outbox writes an effect only for a
+  reference that needs one, and its post-conditions require exactly those (a snapshot outbox on a change naming no
+  version fails closed).
+- `requestVerification(binding, domains, cred, input)` (`artifact_verify`), input `{kind, project_id, version_id,
+  grant_id, nonce}`: `grant_id` null acts as an author (the domain's `author` menu); a steward grant's id acts as that
+  steward, recorded on the event. Only the undecided head version. Refusals, in order: `not_steward` and
+  `project_not_found` (with a grant), or `project_not_found` and `not_permitted` (without); `version_not_found`,
+  `already_decided`, `version_superseded`, `artifacts_none`, `artifact_limit`, `locator_unsupported`, `no_change` (every
+  reference has a current verification or a live effect), `source_unassigned` (no live source), `id_collision`. 5
+  statements. It is the path after a definite
+  failure, a cancellation, an inapplicable claim or an invalidation; a new effect means a new snapshot and a new
+  verification.
+- **Applicability (claim).** An `artifact_snapshot` is applicable while its version is its subject's undecided head
+  and its reference has no current verification; otherwise the claim cancels it (`inapplicable`), starting no attempt.
+  The claim's post-condition requires the same, so a stale effect never starts work over a current verification.
+
+**Execution: what the executor does, what it reports.**
+1. `snapshotOrder(binding, cred, {kind, effect_id, attempt_id})`: for the caller's own current open attempt of a
+   snapshot effect in its scope, within its lease, the declaration (locator, digest, size, media type) and the
+   project's live source (`{source_id, folder}`, or null). A read of the primary database (P1); `attempt_not_held`
+   otherwise (another executor, another kind, a replaced or closed attempt, a lapsed lease: final review).
+2. No source: report `source_unauthorized`, with no provider call. Otherwise read the file's metadata only: missing,
+   `source_missing`; a native document or shortcut, `not_binary`; a parent other than the source folder,
+   `source_unauthorized`. No byte is read before this check. Immediately before the read, ask for the order again: a
+   source ended or replaced since, a replaced attempt or a lapsed lease stops it here, `source_unauthorized`, no byte
+   read (final review).
+3. Read the bytes once, then the file's metadata again: a parent other than the folder now means the bytes may have come
+   from outside the scope, `source_unauthorized`, and they are discarded (never hashed into evidence, never stored).
+   Compute their SHA-256 and length; unequal to the declaration: `digest_mismatch` or `size_mismatch` (terminal). The
+   bytes hashed are the bytes compared.
+4. Look by the effect's tag in the protected snapshot location: several copies, report `unknown` (then observe
+   `duplicate`); one, reuse it only if it reads back as the bytes just hashed; none, upload exactly those bytes as a new
+   snapshot (`snapshot_write_failed`, retryable, on a definite refusal; no answer: `unknown`).
+5. Read the snapshot back independently (the provider's own digest and size, its head revision, its protection):
+   anything unequal or unprotected is `snapshot_mismatch` (terminal). An upload returning success proves nothing.
+6. `reportSnapshot(binding, cred, input)`: input `{kind, effect_id, attempt_id, source_id, source_revision,
+   observed_sha256, observed_bytes, snapshot_ref, snapshot_revision, snapshot_sha256, snapshot_bytes, nonce}`.
+   Refusals after the runner's: `effect_not_found` (also on a replay), `attempt_stale`, `not_attempt_owner`,
+   `attempt_closed`, `source_changed` (not the effect project's live source now: ended or replaced after the executor
+   read it, or never its own), `evidence_mismatch` (a digest or size unlike the declaration, or the snapshot is the
+   source file), `snapshot_reused`, `state_changed` (the reference already has a current verification),
+   `id_collision`. One change writes the verification, closes the attempt `succeeded` (its reference the snapshot) and
+   makes the effect `done`: 9 statements.
+7. A failure is an ordinary report with its fixed code (`reportAttempt`); a success through `reportAttempt` is
+   `evidence_required`. An unknown outcome is observed first (§4.11); `present` is `observation_unsupported` for a
+   snapshot; a snapshot found without its evidence is `conflict` (`partial`), and the requeued attempt completes it
+   (step 4). Retryable: `provider_unavailable`, `rate_limited`, `source_inaccessible`, `snapshot_write_failed`.
+   Terminal: `source_missing`, `not_binary`, `too_large`, `size_mismatch`, `digest_mismatch`, `locator_unsupported`,
+   `source_unauthorized`, `snapshot_mismatch`. No provider response body, secret or credential is recorded.
+
+| Outcome kept apart | Record |
+|---|---|
+| source not authorized; source missing; digest or size mismatch; snapshot write refused; read-back mismatch | the attempt's failure code; the effect `failed` (terminal) or `pending` after the backoff (retryable); no verification |
+| snapshot availability uncertain; external outcome unknown | `unknown`; observed first; never retried blindly |
+| duplicate copies; a copy without recorded evidence | observation `duplicate`, `conflict` (`partial`); `blocked` for a steward; never verified |
+| an effect completed and its artifact matched, a protected snapshot established | the verification (only with a `succeeded` attempt and a `done` effect, by the same event) |
+| current validity | the verification not invalidated, and the only current one of its reference |
+| historical evidence | every verification ever recorded, invalidated or not; never changed or deleted |
+
+**Source access and the provider race (final review).** The relay cannot authorize a provider byte read it does not
+perform. Every scope check is the executor's: the metadata before the read, the kernel asked again immediately before
+it, the metadata again after it. They narrow the window in which a file can move; they do not close it. A file moved
+out of the folder for the read and back before the second check is not seen, and its verification is recorded on the
+executor's word (`relay/test/coord-snapshots.test.js` SN13, LABELLED). Mandatory before any real adapter (P8):
+- a least-privilege service account: it reads only the authorized source folders and writes only the protected
+  snapshot location; no broad, domain-wide or link-based access to arbitrary files;
+- provider-level restrictions on the source folders, so that a file moved outside them is unreadable by that account
+  (SN13: the provider then refuses the read before any byte is returned);
+- verified parent and folder semantics: one parent, no ancestor walk; what a move, a second parent, a shared drive, a
+  trashed file and a folder's own sharing look like;
+- authorization of the exact bytes read: one head revision of the file checked, by id, never by URL, its revision
+  compared with the metadata's;
+- safe handling of relocation, shortcuts and native documents: refused, never followed or exported.
+An account that reads every project's folder can still read a file moved into another project's folder; the check after
+the read catches such a move unless it is undone in time, and per-project accounts would close that case at an
+operational cost (a production decision, not taken here).
+
+**Verifications (`coord_artifact_verifications`, `h_`).** One row per verified attempt: the kind, project, subject,
+version and reference name; the declared digest and size; the effect, the attempt (unique), the executor and the report
+event; the source, the source revision read; the observed digest and size; the snapshot (unique), its revision, its
+read-back digest and size; the time. 0010 requires the report of that attempt (open, current, its own executor's),
+the effect's exact declaration, the project's live source, a snapshot that is not the source, and observed and
+read-back values equal to the declaration (CHECK). A snapshot effect becomes `done` and its attempt `succeeded` only
+with the verification of that event. Every evidence field is fixed; nothing is deleted. At most one current
+verification per reference (a fresh rule and a partial unique index). The report's post-conditions require the exact
+row, including what the database cannot know: the revisions and the snapshot reported.
+- **What it establishes:** that an executor of the kind, in its current attempt of the exact effect, attested that it
+  read the declared file from the authorized source at a recorded revision, that those bytes hashed to the declared
+  digest and size, and that it stored those bytes as a separate snapshot that read back the same.
+- **What it does not establish:** that the source still matches (a source changing after verification is not a loss:
+  the snapshot is the material), or anything the database observed itself. It is an attestation (below).
+
+**The exact record (final review).** Each substituted value of a verification is refused before commit, the store equal
+to its state before the change (SN14: the verification id, the snapshot, the source, the source and snapshot revisions,
+the attempt, the effect, the reporting event, the declaration, the observed and read-back digest and size, a
+same-count substitution of another reference's otherwise valid evidence, and the attempt's and the effect's own
+updates). Four kinds of assurance are kept apart:
+
+| Kind | What it covers |
+|---|---|
+| Structural consistency the database verifies (0010) | the verification id its report event names; the effect, the attempt (its current open one, the event's own), the executor, kind, project, subject, version and reference of that effect and its declared digest and size; the report event as its event; a snapshot no other verification names and not the source file; the project's live source; observed and read-back digest and size equal to the declaration (CHECK); the attempt `succeeded` and the effect `done` only with that verification, by that event |
+| Intended values the relay verifies (post-conditions, trusted code) | what the database cannot know: the source revision, the snapshot revision and the snapshot reported (also as the attempt's reference), and exactly one verification by the event |
+| External bytes the executor attests | that the bytes hashed were read from the file in the source folder, that the snapshot holds exactly those bytes, that the read-back came from the provider, that the snapshot is protected, and whether a failure to read it is transient or definitive |
+| Provider state observed independently | none: the kernel observes nothing at the provider; only a later honest re-read can detect a false attestation |
+
+The relay never hashes external bytes: it compares the digests and sizes an executor reports with the declaration. A
+lying or defective executor can record a false verification (SN5, SN13); it is attributable (the executor, its creating
+steward), revocable, and detectable by an honest re-read, which invalidates it.
+
+**Integrity loss.** `invalidateVerification(binding, cred, {kind, verification_id, reason, nonce})`, by an executor of
+the kind holding `artifact_snapshot`, as an `effect_observe` event naming the verification's effect, no attempt, and
+`verification_id`: 5 statements. `reason`: `snapshot_missing`, `snapshot_changed` (another digest or size),
+`revision_moved`, `protection_lost` (the pin or the read-only restriction removed), `integrity_unverifiable` (below).
+Refusals: `verification_not_found` (also on a replay; another kind, or no `artifact_snapshot`),
+`verification_invalidated` (the first finding stands). Set once, never cleared; the evidence and the effect stay as
+they were. An invalidated verification no longer counts for any new review or acceptance; the reference may be
+verified again through `artifact_verify` (undecided head only), which every review must bind afresh.
+- **Temporary uncertainty and permanent invalidation (final review).** An invalidation is permanent, so it records only
+  a definitive finding. `integrity_unverifiable` is recorded only on a definitive determination under the approved
+  procedure: the provider answers definitively that the executor can no longer read the snapshot (denied), or no longer
+  reports a digest for it, so its integrity can never again be established. A timeout, a transient read failure, a rate
+  limit or a provider outage records nothing and invalidates nothing, however often it repeats: the verification stays
+  current and the check is repeated later (SN15). In 008F.3 temporary uncertainty is recorded nowhere: there is no
+  pending-integrity record, and none is built. The kernel cannot tell a definitive answer from a transient one; that
+  classification is the executor's attestation, like the finding. For new publication authorization (008F.4), an
+  integrity that cannot be confirmed now fails closed: each snapshot needs a fresh successful re-check, so an unresolved
+  uncertainty blocks publication until resolved without invalidating anything. No schema limit prevents this
+  distinction; the re-check's record is 008F.4's.
+- **Stale and replayed findings.** An invalidation names its verification by immutable id: a stale request, built
+  before the verification was replaced, is `verification_invalidated`; a committed one's replay is answered from its
+  event and writes nothing; neither reaches the replacement, and 0010 refuses an invalidation of any verification
+  other than the one its event names (SN15).
+
+**Reviews bound to exact material (F8).** A review or supersession names `artifacts`, the exact verification ids it
+assessed, strictly ascending, at most 25 (`[]` for a version declaring none; the list joins the fingerprint only when
+not empty, so an artifact-free review's fingerprint is as before). Of a version declaring artifacts, every verdict is
+refused `artifacts_unverified` until each reference has a current verification, and `state_changed` unless the list is
+exactly the current set. The review's event writes one binding row per id before the record (`coord_review_artifacts`;
+7 statements), which seals them; 0010 requires each row current and of the version, and a review record with a verdict
+to bind one current verification of each declared reference, nothing else (a withdrawal binds nothing). A review
+qualifies for a decision only while the verifications it bound are still the current set. When one is invalidated and
+replaced, the review stays as history and qualifies again only through a supersession binding the new set (a
+reaffirmation), even when the replacement snapshot has the same digest; a supersession with the same recommendation and
+grant but another artifact set is not `no_change`. Artifact-free reviews are unchanged (5 statements).
+
+**Acceptance bound to exact material (F9).** A decision names `artifacts` (`[]` unless accepting a version that
+declares any). An acceptance requires every earlier condition (§4.8, §4.9) and the current verification of every
+reference (`artifacts_unverified`), the list equal to the current set (`state_changed`), and qualifying reviews bound to
+it. Its event writes the artifact evidence (`coord_decision_artifacts`) before the decision row, which seals it: 9, 11
+or 13 statements with zero, one or two domain records. 0010 replaces 0008's refusal of every artifact-bearing
+acceptance (`coord_decisions_artifacts`, same name): an acceptance counts exactly one current verification of each
+declared reference (none for a version declaring none), every review it counts binds exactly that set, and revise and
+reject count none. The post-conditions require the exact named set, each current and of the version, one per reference.
+A stale request (built before an invalidation or a re-verification) is `artifacts_unverified` or `state_changed`, never
+a decision on other material. One final adjudication per version, immutable decisions, the moderation revision, exact
+reviewers and consenters, current grants, the review capacity of 25 and contributor independence are unchanged.
+
+**Accepted versions and integrity renewal (final review).** Rechecking existing evidence is distinct from replacing it.
+- An intact snapshot may be re-read and confirmed without changing its verification's identity or record (the
+  read-only re-check and its record are 008F.4's).
+- A mutable original source changing does not invalidate an intact snapshot: the snapshot is the material.
+- A temporary inability to check a snapshot invalidates nothing; it blocks applicable new publication authorization
+  until resolved (008F.4).
+- A confirmed loss of a snapshot's integrity permanently invalidates that exact verification.
+- A replacement verification is a new immutable record, of a new effect and a new snapshot. It never inherits a
+  historical acceptance: an acceptance names the exact verifications it counted, and those stay its evidence.
+- A historical acceptance is unchanged by any later loss: the decision, its evidence and its artifact evidence never
+  change; the invalidation is its own record.
+- If an accepted version permanently loses its verified material, renewed scientific approval on replacement evidence
+  takes a new scientific version (a successor) with its own verification, review and adjudication.
+- 008F.3 keeps the undecided-head restriction on new snapshot effects (`artifact_verify` refuses a decided version,
+  `already_decided`): no replacement snapshot of an accepted version is authorized, and none is built.
+Consequences: an accepted version whose current set is incomplete stays accepted as history and is never newly
+published on that decision (008F.4 must check the current set, not the decision); restoring publication of its material
+takes a successor and a new decision; the publication-time freshness checks and the read-only re-check belong to 008F.4.
+No compensating effect is created: 0009's refusal of executor-created effects stays, and the removal-only exception has
+no use before publication exists (008F.4).
+
+**Transaction statements (the limit stays 16; measured on node:sqlite).**
+
+| Change | Statements |
+|---|---|
+| subject creation with artifact effects (any number up to 25) | 13 |
+| successor creation with artifact effects | 11 |
+| `artifact_verify` | 5 |
+| source assignment; source end | 5; 5 |
+| verification (`reportSnapshot`) | 9 |
+| invalidation | 5 |
+| review or supersession binding artifacts; artifact-free; withdrawal | 7; 5; 5 |
+| artifact-bearing acceptance: no domain record, one, two (the maximum) | 9, 11, 13 |
+| artifact-free decision: no record, one, two | 7, 9, 11 (unchanged) |
+
+Each is undone whole by a failure between any two of its statements; a replay writes nothing. No decision carries an
+outbox (F18): the maximal decision is 13. The final review's corrections add no statement: the live-source check is a
+guard condition, its post-condition joins the existing assertion, and the order's lease is a read condition; the
+measured counts are unchanged.
+
+**What holds on its own, and what is trusted.**
+- **The database (0010)** on its own: source records and their steward authority; one live source per project and per
+  folder; a verification only from the report of its open attempt, of the exact declaration and live source, equal to
+  the declaration, of a separate and unused snapshot, at most one current per reference; done and succeeded only with
+  it; invalidation once, by an observation of an executor holding the type; review and acceptance artifact evidence
+  current, of the version, sealed, complete, with every counted review bound to the acceptance's set; new versions at
+  most 25 references of the one locator class; one live snapshot effect per reference, none while verified; no
+  snapshot effect of a project without a live source (final review).
+- **The post-conditions, before commit** (trusted code): the exact verification row (the revisions and the snapshot
+  reported, which the database cannot know), the attempt's reference, the invalidation's reason, the exact binding and
+  evidence sets, the outbox's exact intended set, the claim's applicability, and the live source of a creation or
+  request (behind 0010's rule).
+- **Trusted operation code alone:** the locator class and the cap before the store, the refusal codes and their
+  precedence, the author menu of `artifact_verify`, and the order's source.
+- **Executor attestation (the trust boundary).** The kernel cannot see Drive. That the file's parent is the source
+  folder, that the bytes hashed are the bytes uploaded, that the snapshot is protected from ordinary project writers,
+  and that a read-back came from the provider are an executor's attestation. A lying or defective executor can record a
+  false verification (`relay/test/coord-snapshots.test.js` shows one); it is attributable (the executor, its creating
+  steward), revocable, and detectable by an honest re-read, which invalidates it. Executor credential custody stays a
+  production requirement (§4.11).
+- **Drive is not immutable.** The future adapter must keep snapshots in a dedicated location whose only writer is the
+  executors' service account, pin the revision and apply a read-only restriction, and re-read before relying on a
+  snapshot; a manager of that location can still change a file, which is the residual trust, detected by re-reading.
+  All of it must be verified on Drive (P8).
+
+**Evidence.** node:sqlite and Node WebCrypto, through the real operation libraries; a synthetic Drive whose behaviour
+(one parent, revisions, provider digests, protection, moves, least-privilege reads, transient and definitive read
+failures, faults) is an assumption, as is the synthetic adapter's procedure. Nothing ran on workerd, deployed D1, Drive
+or KV; concurrency is serialized transactions only (P2).
+
+**Remaining for 008F.4.** Current publication eligibility; current artifact integrity and freshness at publication
+time, through a read-only re-check of intact snapshots that never replaces scientific evidence; publication and
+withdrawal identities; monotonic projection generations, projection coalescing and generation-specific execution
+budgets; share and unshare effects; consent withdrawal while restricted or suspended (A3) and replacement consent after
+acceptance (B2); atomic publication termination with corrective intent; the narrow removal-only, kernel-derived
+effects an integrity loss triggers (replacing 0009's executor-effect refusal by name, removal-direction types only);
+stale publication and withdrawal safeguards; worst-case invalidation fanout; safe serving of current KV projections.
 
 ## 5. Last-steward protection (ID-2) [POLICY]
 
@@ -1654,7 +1987,7 @@ the change: both commit, or neither does.
 | event id | `e_` and 32 lowercase hex digits, from 16 random bytes (D10) |
 | at | the service timestamp |
 | actor | the research id, or an explicit `bootstrap` or `operator` marker, or an executor's id (`r_` format, a `coord_executors` row; 0009), which the event also names in `executor_id` |
-| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b); `subject_create`, `version_create` (0007, 008E.2); `review`, `review_supersede`, `review_withdraw`, `consent_grant`, `consent_withdraw`, `decide` (0008, 008E.3); `executor_create`, `executor_revoke`, `effect_claim`, `effect_report`, `effect_observe`, `effect_cancel`, `effect_requeue` (0009, 008F.1; the last five are operated by 008F.2, §4.11) |
+| action | `enroll`, `rotate`, `role_grant`, `role_revoke`, `role_renounce`, `restrict`, `unrestrict`, `revoke_self`, `suspend`, `reinstate`, `code_issue`, `code_cancel`, `bootstrap_issue`, `bootstrap_cancel`, `bootstrap_redeem` (registered by migrations 0003 and 0004); `project_create`, `member_offer`, `offer_cancel`, `member_join`, `member_leave`, `member_remove` (0005, 008E.1a); `project_code_issue`, `project_code_cancel`, `project_role_grant`, `project_role_revoke`, `project_role_renounce` (0006, 008E.1b); `subject_create`, `version_create` (0007, 008E.2); `review`, `review_supersede`, `review_withdraw`, `consent_grant`, `consent_withdraw`, `decide` (0008, 008E.3); `executor_create`, `executor_revoke`, `effect_claim`, `effect_report`, `effect_observe`, `effect_cancel`, `effect_requeue` (0009, 008F.1; the last five are operated by 008F.2, §4.11); `artifact_source_assign`, `artifact_source_end`, `artifact_verify` (0010, 008F.3, §4.12; a verified report is an `effect_report` and an invalidation an `effect_observe`, each naming `verification_id`) |
 | target | the affected research id, code id or scope |
 | scope | `kind:<k>` or `project:<id>`; none for an event that concerns a whole identity |
 | detail | the minimal transition: role and scope, old and new credential version, code type and code id |
@@ -2061,7 +2394,9 @@ No external resource or live test is authorized by this contract.
 | P1 (008F.2 items): the execution reads and the steward report read the primary database (or a session that has seen the last write); `UPDATE … FROM` and the scalar `min()` and `<<` in the claim, report and observe statements on deployed D1 | execution (§4.11) |
 | P8 (008F.2 items, before any real adapter): for each provider, whether a client idempotency key is durable and atomic, or how objects are tagged and listed (search lag); the longest time an accepted call can take to land; whether a call can land after the client gave up; the executor's own stale-operation fencing (no call for an attempt after its lease) | provider adapters (§4.11) |
 | Endpoint requirements (008F.2 final review), before any execution endpoint: the executor's pre-call check (hold, credential, current attempt, lease by the server's clock), preferably in one primary read; bounded pagination or a fair traversal of every execution view and of the stewards' attention; executor credential custody | execution endpoints (§4.11) |
-| P8, P9 (008F.3, 008F.4 items): Drive tagging and lookup, snapshot protection, share and unshare by permission id; KV puts, pointer propagation, no conditional writes assumed | adapters (§4.10) |
+| P8 (008F.3 items, before any real snapshot adapter): a file's single parent and how a folder's contents are read; metadata without a byte read; one download of a head revision; tagging and lookup by effect id in a dedicated snapshot location (listing lag); upload of exact bytes; the provider's SHA-256, size and head revision on read-back; revision pinning (`keepForever`) and a read-only content restriction, and who can remove them; that ordinary project writers cannot reach the location; native documents and shortcuts told apart; what a removed, trashed or access-denied snapshot looks like; (final review) a least-privilege service account reading only the authorized source folders and writing only the snapshot location, with no broad or link-based file access; provider-level source restrictions that make a file moved out unreadable; parent and folder semantics under moves, second parents and shared drives; the exact head revision read by id and compared with the metadata; relocation, shortcuts and native documents refused; which read-back failures are transient and which definitive (a timeout, an outage, a rate limit against a denial or a missing digest) | the snapshot adapter (§4.12) |
+| P1 (008F.3 items): the 0010 rules on deployed D1 (partial unique indexes over a state column, `json_each` and `json_type` over stored content in triggers, the replaced triggers in one migration file); the 13-statement acceptance and subject creation aborting at every position; the snapshot order reading the primary | artifact verification (§4.12) |
+| P8, P9 (008F.4 items): share and unshare by permission id; KV puts, pointer propagation, no conditional writes assumed | adapters (§4.10) |
 | Restore rehearsal under the execution hold | production activation of execution (§4.10, F17) |
 | P0: production Gazette state (read-only) | Gazette migration; needs separate authorization |
 | canon-v1 on workerd or deployed Workers | the first route that uses canon-v1 (§13) |
@@ -2534,3 +2869,21 @@ repository (`plsi-investigations/consolidation-06/008F-phase-a-decisions.md`).
 | Taken in the task, for review: the inapplicable claim of Phase A §6.1 as a cancellation (snapshot: no longer the undecided head); share and unshare refused at claim (`effect_unsupported`); F6's fixed failure codes and classes as configuration; requeue and drift reopening refused at the attempt limit; a reopened effect claimable at once; no record-only observation and no `uncertain` record; `detail` only `partial` or `mismatch` with `conflict`; the `external_ref` format; any hold value holds; `effect_not_found` for another type; the claim's answer read back from the immutable attempt | §4.11 |
 | Approved at the final review (2026-12-17): the implementation choices taken in the task (above); a 900-second lease shortened to the executor's expiry; 5 attempts under the database's 20; retry after 60, 120, 240 and 480 seconds; late reports of results already obtained while the attempt is unresolved; no blind retry of an unknown outcome and no steward override of it; the hold refusing claims and requeues; scoped reads of 25 items; no new migration; synthetic adapters only | §4.11 |
 | Final review: a claim's answer is a historical acknowledgement, never execution authority; the executor checks current authority before any external call (documented; the synthetic executor does it; no operation changed); late reports record results, never start work; bounded pagination or fair traversal required before any production endpoint; the long-lived `projection_sync` budget carried to 008F.4; executor credential custody recorded | §4.11, §15 |
+
+**Decisions for 008F.3 (the 008F.3 task and its questions, 2026-12-17).** The record is kept outside this repository
+(`plsi-investigations/consolidation-06/008F-phase-a-decisions.md`).
+
+| Decision | Recorded in |
+|---|---|
+| Authorized: migration 0010 (forward, at exactly version 9); authorized artifact source scope; the `drive:file/<id>` locator class; at most 25 references; atomic snapshot intent; protected snapshot evidence; exact digest and size verification; historical and current verifications; reviews and acceptance bound to exact artifact evidence; integrity-loss records; synthetic providers only. Not authorized: publication, projection, consent changes, real Drive or KV calls, routes, WIRE changes | §4.12 |
+| A project's source scope is assigned and ended only by an effective steward of the kind or project through an exact grant (decided 2026-12-17) | §4.12 |
+| The scope is one live Drive folder per project, a folder live for one project at a time; a file in scope when its single parent is that folder; change by end and new assignment; a report naming an ended or replaced scope is refused (decided 2026-12-17) | §4.12 |
+| Subject and version creation write one snapshot effect per declared reference in their own batch; `artifact_verify` (authors, or a steward through an exact grant) re-creates effects only for references with no current verification and no live effect (decided 2026-12-17) | §4.12 |
+| A snapshot found without its recorded evidence is never `present`: `conflict` (`partial`), `blocked`, a steward's requeue, and a fresh attempt that reuses the copy only when it reads back as the bytes it re-hashed (decided 2026-12-17) | §4.12 |
+| Approved in the task: F8 (verification before any verdict; reviews bound to exact verification ids; replaced evidence needs reaffirmation, even with the same digest); F9 (acceptance bound to the exact current set, 0008's blanket refusal replaced forward); the cap of 25; a source changing after a verified snapshot is no loss, the snapshot changing, disappearing or losing its protection is; fail closed where integrity is uncertain | §4.12 |
+| Taken in the task, for review: failures as attempt codes (two terminal codes added: `source_unauthorized`, `snapshot_mismatch`), no verification row for a failure; `integrity_unverifiable` as the fail-closed invalidation, transient read failures recorded nowhere; the invalidation as an `effect_observe` event naming `verification_id` (no new executor action); new content with another locator class refused before the store; a snapshot outbox on a change naming no version fails closed; the artifact lists joining a fingerprint only when not empty; no accepted-version re-verification and no compensating effect before 008F.4 | §4.12 |
+| Final review (2026-12-17): the implementation choices disclosed for review approved, with `integrity_unverifiable` clarified; one live folder per project, exclusive across projects and kinds, by an exact steward grant; strict `drive:file/<id>`; at most 25 artifacts; atomic snapshot effects; the `artifact_verify` retry; exact verification evidence; reviews bound to the complete current set and reaffirmed after a replacement; artifact-bearing acceptance; permanent historical decisions; no compensating publication effect before 008F.4 | §4.12 |
+| A live authorized source is required, inside the transaction, before an artifact-bearing subject or successor is created and before verification is requested (`source_unassigned`, a post-condition, 0010's `coord_effects_snapshot_source`); not for projects, artifact-free versions, reviews or decisions of verified material, or recorded verifications; never a replay check (final review) | §4.12 |
+| Accepted versions: rechecking an intact snapshot keeps its verification; a source changing does not invalidate a snapshot; temporary inability to check blocks new publication authorization until resolved; confirmed loss invalidates permanently; a replacement is a new record and never inherits an acceptance; renewed approval on replacement evidence takes a new version and adjudication; no accepted-version snapshot in 008F.3 (final review) | §4.12 |
+| `integrity_unverifiable` only on a definitive determination (a denial, or no provider digest); a timeout, transient failure, rate limit or outage records nothing; unresolved integrity fails closed for new publication authorization (008F.4); no pending-integrity record (final review) | §4.12 |
+| The source access boundary: the order also refuses a lapsed lease; the executor asks again before its read and checks the file again after it; the provider race is not closed by repeated checks; least-privilege and provider-level source restrictions are production requirements (final review) | §4.12, §15 |

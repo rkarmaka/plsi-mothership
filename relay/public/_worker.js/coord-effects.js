@@ -1,8 +1,9 @@
 // The transactional outbox (contracts/COORD.md §4.10; 008F Phase A F4, F5 and F18; 008F.1): the fixed kernel list of
 // external effect types, and the one statement that writes a producing change's effects inside that change's own batch.
-// No route and no production operation uses outbox() yet: migration 0009 registers no producer, so the database
-// refuses every effect until a later reviewed migration registers an action as the producer of a type. The 008F.1
-// tests use it only through labelled synthetic producers.
+// No route uses it. Migration 0009 registers no producer; migration 0010 (008F.3) registers subject_create and
+// version_create (coord-subjects.js) and artifact_verify (coord-artifacts.js) as the producers of artifact_snapshot,
+// and the database refuses every other effect until a later reviewed migration registers its producer. The 008F.1 and
+// 008F.2 tests also use it through labelled synthetic producers.
 //
 // An effect is intent, not execution: a row saying that one exact external operation should take place, written by the
 // protected change that authorizes it, atomically with that change. Everything in the row is copied by this statement
@@ -16,9 +17,9 @@ import { newId } from './coord-ids.js';
 
 export const EFFECT_TYPES = Object.freeze(['artifact_snapshot', 'projection_sync', 'snapshot_share',
   'snapshot_unshare']);
-// The snapshot ids of one statement travel as one bound list of at most 1 KiB: 25 ids. 008F.3 caps a version at 25
-// references (F8); until then a producer must not name a version declaring more, and a statement that would write more
-// snapshots than it has ids fails its count assertion, so its change aborts whole.
+// The snapshot ids of one statement travel as one bound list of at most 1 KiB: 25 ids. A new version declares at most
+// 25 references (008F.3: coord-content.js, migration 0010); for an older version declaring more, a statement that
+// would write more snapshots than it has ids fails its count assertion, so its change aborts whole.
 export const MAX_SNAPSHOTS = 25;
 
 const COLUMNS = 'id, type, kind, project_id, subject_id, version_id, artifact, locator, expected_sha256, '
@@ -31,27 +32,36 @@ const DECLARED = ['name', 'locator', 'bytes_sha256', 'bytes', 'media_type']
 const OF_EVENT = 'coord_versions AS v, coord_subjects AS s, coord_version_content AS c, '
   + "json_each(c.body, '$.artifacts') AS a";
 const VERSION = 'v.id = ev.version_id AND s.id = v.subject_id AND c.version_id = v.id';
+// (008F.3) A reference needs a snapshot effect while it has neither a current verification nor a live snapshot effect
+// of another event (migration 0010 refuses a second): each reference of a new version; later, the ones artifact_verify
+// asks for again after a failure, a cancellation or an invalidation.
+const NEEDS = '(NOT EXISTS (SELECT 1 FROM coord_artifact_verifications AS nh WHERE nh.version_id = v.id '
+  + `AND nh.artifact = ${DECLARED[0]} AND nh.invalidated_at IS NULL) AND NOT EXISTS (SELECT 1 FROM coord_effects `
+  + `AS nf WHERE nf.type = 'artifact_snapshot' AND nf.version_id = v.id AND nf.artifact = ${DECLARED[0]} `
+  + "AND nf.state IN ('pending', 'claimed', 'unknown', 'blocked') AND nf.create_event <> ev.id))";
 
 // What each type writes. The builder writes the two whose parameters exist in schema 9; snapshot_share and
 // snapshot_unshare need the publication and verification scope of a later migration (0009 refuses them).
 const BUILT = Object.freeze({
-  // One effect per artifact reference the producing event's version declares, in declaration order, each paired with
-  // the drawn id at its position, copying the reference from the version's stored content.
+  // One effect per artifact reference the producing event's version declares and that needs one, each paired with the
+  // drawn id at its declaration position, copying the reference from the version's stored content.
   artifact_snapshot: Object.freeze({
     values: () => ({ outbox_snapshot_ids: JSON.stringify(Array.from({ length: MAX_SNAPSHOTS }, () => newId('f'))) }),
     select: `SELECT ids.value, 'artifact_snapshot', ev.kind, s.project_id, v.subject_id, v.id, ${DECLARED.join(', ')}, `
       + `${FRESH} FROM ${OF_EVENT}, json_each(@outbox_snapshot_ids) AS ids, ${CURRENT} AND ${VERSION} `
-      + 'AND ids.key = a.key',
-    rows: `(SELECT v.artifacts FROM coord_versions AS v, ${CURRENT} AND v.id = ev.version_id)`,
+      + `AND ids.key = a.key AND ${NEEDS}`,
+    rows: `(SELECT count(*) FROM ${OF_EVENT}, ${CURRENT} AND ${VERSION} AND ${NEEDS})`,
     ids: 'SELECT value FROM json_each(@outbox_snapshot_ids)',
-    // Each reference has exactly one effect of this event: the id drawn at its position, equal to the declaration, in
-    // the version's exact scope.
-    post: [`NOT EXISTS (SELECT 1 FROM ${OF_EVENT}, ${CURRENT} AND ${VERSION} AND (SELECT count(*) FROM coord_effects `
+    // The change names a version (a snapshot outbox elsewhere fails closed); each reference needing one has exactly
+    // one effect of this event, and any other none: the id drawn at its position, equal to the declaration, in the
+    // version's exact scope.
+    post: [`EXISTS (SELECT 1 FROM coord_versions AS v, ${CURRENT} AND v.id = ev.version_id)`,
+      `NOT EXISTS (SELECT 1 FROM ${OF_EVENT}, ${CURRENT} AND ${VERSION} AND (SELECT count(*) FROM coord_effects `
       + 'AS f WHERE f.id = (SELECT ids.value FROM json_each(@outbox_snapshot_ids) AS ids WHERE ids.key = a.key) '
       + "AND f.create_event = ev.id AND f.type = 'artifact_snapshot' AND f.kind = ev.kind "
       + 'AND f.project_id = s.project_id AND f.subject_id = v.subject_id AND f.version_id = v.id '
       + `AND f.artifact = ${DECLARED[0]} AND f.locator = ${DECLARED[1]} AND f.expected_sha256 = ${DECLARED[2]} `
-      + `AND f.expected_bytes = ${DECLARED[3]} AND f.media_type = ${DECLARED[4]}) <> 1)`],
+      + `AND f.expected_bytes = ${DECLARED[3]} AND f.media_type = ${DECLARED[4]}) <> ${NEEDS})`],
   }),
   // One effect for the producing event's kind.
   projection_sync: Object.freeze({

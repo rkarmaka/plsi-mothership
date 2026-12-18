@@ -59,7 +59,8 @@ test('CS1 a consent: the caller\'s own, to one version, for one purpose under on
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0, actor: B, subject: null, kind: K.owned, role: null,
     code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
     project_id: p, offer_id: null, membership_id: null, subject_id: null, version_id: v1, digest: digestOf(d1, v1),
-    review_id: null, consent_id: c, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
+    review_id: null, consent_id: c, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
+    verification_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'consent_grant',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'consent_grant', principal: B,
       scope: `kind:${K.owned}`, params: { project_id: p, version_id: v1, digest: digestOf(d1, v1), purpose: 'publication',

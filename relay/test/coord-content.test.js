@@ -28,7 +28,7 @@ const accepted = async (text, referenced = true) => {
   assert.equal(out.bytes, bytes(text));
   return out;
 };
-const ARTIFACT = Object.freeze({ name: 'raw-data.csv', locator: 'drive:file/1AbC-dEf_ghI', bytes_sha256: 'ab'.repeat(32),
+const ARTIFACT = Object.freeze({ name: 'raw-data.csv', locator: 'drive:file/1AbC-dEf_ghI-JkLmNoPqRsT', bytes_sha256: 'ab'.repeat(32),
   bytes: 1048576, media_type: 'text/csv' });
 // A document of exactly n UTF-8 bytes: {"a":"<filler>"}, the filler ASCII, then the given tail characters.
 const sized = (n, tail = '') => doc({ a: `${'x'.repeat(n - 8 - bytes(tail))}${tail}` });
@@ -124,7 +124,7 @@ test('CT5 artifact references: exactly five declared fields, bare raw-file diges
   const withArtifacts = (list, extra = {}) => doc({ title: 't', ...extra, artifacts: list });
   const one = await accepted(withArtifacts([ARTIFACT]));
   assert.equal(one.artifacts, 1);
-  const two = { ...ARTIFACT, name: 'figure.1.png', media_type: 'image/png', bytes: 0, locator: 'https://example.org/a?b=c#d' };
+  const two = { ...ARTIFACT, name: 'figure.1.png', media_type: 'image/png', bytes: 0, locator: `drive:file/${'Z'.repeat(80)}` };
   assert.equal((await accepted(withArtifacts([ARTIFACT, two]))).artifacts, 2);
   // Not at the top level: domain data like any other, never counted as a reference.
   assert.equal((await accepted(doc({ data: { artifacts: [ARTIFACT] } }))).artifacts, 0);
@@ -155,7 +155,23 @@ test('CT5 artifact references: exactly five declared fields, bare raw-file diges
     // A malformed list is refused as malformed in a domain that allows no reference too: the shape comes first.
     await refusedAs('artifact_invalid', withArtifacts(list), false, JSON.stringify(list).slice(0, 100));
   }
-  assert.equal((await accepted(withArtifacts([{ ...ARTIFACT, name: 'a'.repeat(64), locator: '~'.repeat(512) }]))).artifacts, 1);
+  assert.equal((await accepted(withArtifacts([{ ...ARTIFACT, name: 'a'.repeat(64), locator: `drive:file/${'-'.repeat(20)}` }]))).artifacts, 1);
+  // 008F.3: one locator class, drive:file/<20 to 80 of [A-Za-z0-9_-]>, matched exactly. Opaque locators this test once
+  // accepted (a URL with a query and fragment; 512 printable characters) are well formed but unsupported now.
+  for (const locator of ['https://example.org/a?b=c#d', '~'.repeat(512), 'drive:file/1AbC-dEf_ghI', `drive:file/${'a'.repeat(19)}`,
+    `drive:file/${'a'.repeat(81)}`, `drive:file/${'a'.repeat(20)}?x=1`, `drive:file/${'a'.repeat(20)}/`,
+    `drive:file/../${'a'.repeat(20)}`, `drive:file/${'a'.repeat(10)}%2F${'a'.repeat(10)}`, `Drive:file/${'a'.repeat(20)}`,
+    `drive:File/${'a'.repeat(20)}`, `drive:folder/${'a'.repeat(20)}`, `drive:${'a'.repeat(20)}`, `gdrive:file/${'a'.repeat(20)}`,
+    `s3://bucket/${'a'.repeat(20)}`, `file:///${'a'.repeat(20)}`, `drive:file/${'a'.repeat(20)};rm`, `drive:file/${'a'.repeat(20)}#x`,
+    `javascript:${'a'.repeat(20)}`, 'x:y']) {
+    await refusedAs('locator_unsupported', withArtifacts([{ ...ARTIFACT, locator }]), true, locator.slice(0, 60));
+    await refusedAs('artifacts_unsupported', withArtifacts([{ ...ARTIFACT, locator }]), false, locator.slice(0, 60));
+  }
+  // 008F.3: at most 25 references (COORD.limits.artifacts); the 26th is refused before the locators are read.
+  const many = (n, over = {}) => Array.from({ length: n }, (_, i) => ({ ...ARTIFACT, name: `a${i}.csv`, ...over }));
+  assert.equal((await accepted(withArtifacts(many(25)))).artifacts, 25);
+  await refusedAs('artifact_limit', withArtifacts(many(26)));
+  await refusedAs('artifact_limit', withArtifacts(many(26, { locator: 'x:y' })));
   // Nothing is fetched: a global fetch that throws is never called while references are read.
   const real = globalThis.fetch;
   let calls = 0;
@@ -211,14 +227,15 @@ test('CT6 the store exemption: one opaque value, 1 to 16,384 bytes, bound only a
 
 test('CT7 sources: one module reads content and mints the value; one operation module stores it; nothing fetches', () => {
   // 008F.1: the outbox (coord-effects.js) also names the stored content, to copy a version's declared references into
-  // its effects; it never writes it, and nothing but coord-subjects.js does.
+  // its effects; 008F.3's verification request (coord-artifacts.js) reads it to check the locators of an older version.
+  // Neither writes it, and nothing but coord-subjects.js does.
   const dir = new URL('../public/_worker.js/', import.meta.url);
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const code = (f) => source(f).split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n'); // comments aside
   for (const f of readdirSync(dir)) {
     assert.equal(/\bcontentValue\b/.test(code(f)), ['coord-store.js', 'coord-content.js'].includes(f), f);
-    assert.equal(/coord_version_content\b/.test(code(f)), ['coord-store.js', 'coord-subjects.js', 'coord-effects.js']
-      .includes(f), f);
+    assert.equal(/coord_version_content\b/.test(code(f)), ['coord-store.js', 'coord-subjects.js', 'coord-effects.js',
+      'coord-artifacts.js'].includes(f), f);
     assert.equal(/(INSERT\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+coord_version_content\b/i.test(code(f)),
       f === 'coord-subjects.js', f);
     assert.equal(/MAX_CONTENT_BYTES/.test(code(f)), ['coord-store.js', 'coord-content.js'].includes(f), f);

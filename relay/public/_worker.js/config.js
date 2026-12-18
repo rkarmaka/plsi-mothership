@@ -30,17 +30,22 @@ export const LIMITS = { install: 10, professional: 30, forward: 200, ack: 60, jo
 // 008F.1): the active executors one kind may have, counted inside the creating transaction; a revoked or expired
 // executor stays recorded for good but holds no place. A capacity limit on live credentials, not a retention policy:
 // nothing is ever deleted.
+// artifacts (25, 008F Phase A F8; 008F.3): the external artifact references one new version may declare;
+// migrations/0010 caps a new version at 25, every review and acceptance binds one verification per reference in one
+// list of at most 25 ids (1 KiB, D11), and an outbox statement draws 25 effect ids. source_unauthorized and
+// snapshot_mismatch (terminal, 008F.3): the source file lies outside the project's authorized source, or the stored
+// snapshot did not read back as the bytes hashed.
 export const COORD = Object.freeze({
   ttl: Object.freeze({ enrollment: 7 * DAY, role: 72 * HOUR, bootstrap: 24 * HOUR, offer: 72 * HOUR,
     executor: 90 * DAY }),
   execution: Object.freeze({ lease: 900, attempts: 5, backoff: 60, backoffMax: 6 * HOUR, page: 25,
     retryable: Object.freeze(['provider_unavailable', 'rate_limited', 'source_inaccessible', 'snapshot_write_failed']),
     terminal: Object.freeze(['source_missing', 'not_binary', 'too_large', 'size_mismatch', 'digest_mismatch',
-      'locator_unsupported']) }),
+      'locator_unsupported', 'source_unauthorized', 'snapshot_mismatch']) }),
   recovery: 15 * 60,
   quota: Object.freeze({ enrollmentPerGrant: 10, rolePerGrant: 10, rolePerTarget: 1, bootstrapPerKind: 3,
     operatorEnrollmentPerKind: 3, projectsPerCreator: 10, executorsPerKind: 10 }),
-  limits: Object.freeze({ contributors: 20, reviews: 25 }),
+  limits: Object.freeze({ contributors: 20, reviews: 25, artifacts: 25 }),
   // The reason codes a restriction (by a kind steward) and a suspension (by the operator) may record: fixed lists
   // (D7; contents decided 2026-12-12). Policy, not schema: a list may change without a migration, but every code must
   // keep migration 0004's format, 1 to 32 of [a-z_]. A reason is stored on its record, never on the event. decision

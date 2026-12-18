@@ -16,15 +16,20 @@
 // External artifacts (D-E9). The document may carry, at its top level, `artifacts`: a non-empty list of references to
 // files kept elsewhere, each exactly {name, locator, bytes_sha256, bytes, media_type}:
 //   name          1 to 64 of [a-z0-9._-], starting with a letter or digit, unique within the list
-//   locator       1 to 512 printable ASCII characters, no space: where the file is said to be, opaque to the relay
+//   locator       1 to 512 printable ASCII characters, no space: where the file is said to be. Of a new version, it
+//                 must be exactly `drive:file/<id>` (008F.3; coord-locators.js DRIVE_FILE), the one locator class
 //   bytes_sha256  the expected SHA-256 of the raw file's bytes, as 64 lowercase hex digits, never `sha256:`-prefixed,
 //                 so it is never mistaken for, or compared with, a canon-v1 content digest
 //   bytes         the expected size in bytes, a safe non-negative integer
 //   media_type    a lowercase type/subtype, no parameters
 // A reference is a declaration made by the version's creator and covered by its digest, nothing more. No field can
-// say that a file was verified, frozen, copied or is available, and the relay never fetches, reads or checks a locator:
-// verification and snapshots are 008F, and a version that declares artifacts cannot be accepted before them.
+// say that a file was verified, frozen, copied or is available, and the relay never fetches or reads a locator. A new
+// version declares at most COORD.limits.artifacts (25) references (008F.3). Verification is an executor's (008F.3,
+// coord-snapshots.js): a declaration is never rewritten after the external bytes are seen, and a version that declares
+// artifacts is reviewed and accepted only on the current verification of each one.
 import { CanonError, sha256, strictLoads } from './canon.js';
+import { COORD } from './config.js';
+import { DRIVE_FILE } from './coord-locators.js';
 import { MAX_CONTENT_BYTES, contentValue } from './coord-store.js';
 import { exactly } from './coord-fields.js';
 import { enc } from './sign.js';
@@ -78,7 +83,8 @@ function artifactCount(doc) {
 // A version's content from its text. referenced: whether the kind's domain lets a version declare external artifacts.
 // Returns {ok: false, error} with error, in order: content_too_large (over 16,384 UTF-8 bytes); content_invalid (not
 // well-formed text, or not canonical canon-v1 per A1 to A3, or not an object at the top level); artifact_invalid (a
-// malformed `artifacts`); artifacts_unsupported (artifacts the domain does not allow). Otherwise a frozen {ok: true,
+// malformed `artifacts`); artifacts_unsupported (artifacts the domain does not allow); artifact_limit (more than
+// COORD.limits.artifacts); locator_unsupported (a locator other than DRIVE_FILE). Otherwise a frozen {ok: true,
 // value, pieces, digest, bytes, artifacts}: value is the store's content value for the text (coord-store.js), pieces
 // the same text as ordinary bound strings (above), digest its sha256: digest, bytes its size in UTF-8 bytes and
 // artifacts the number of references it declares. Each comes from the one validated text, a string, which cannot
@@ -101,6 +107,10 @@ export async function validatedContent(text, referenced) {
   const artifacts = artifactCount(doc);
   if (artifacts === null) return { ok: false, error: 'artifact_invalid' };
   if (artifacts && !referenced) return { ok: false, error: 'artifacts_unsupported' };
+  if (artifacts > COORD.limits.artifacts) return { ok: false, error: 'artifact_limit' };
+  if (artifacts && !doc.artifacts.every((a) => DRIVE_FILE.test(a.locator))) {
+    return { ok: false, error: 'locator_unsupported' };
+  }
   return Object.freeze({ ok: true, value: contentValue(text), pieces: piecesOf(text), digest: await sha256(doc), bytes,
     artifacts });
 }

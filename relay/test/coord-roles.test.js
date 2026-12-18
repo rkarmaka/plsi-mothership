@@ -38,7 +38,8 @@ const refused = (error) => ({ ok: false, error });
 // The 0004 lifecycle fields and the 0005 project fields (008E.1a): null on every 008C event.
 const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
   project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
-  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
+  review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
+    verification_id: null });
 
 const b64 = (s) => Buffer.from(s).toString('base64url');
 const mac = (msg) => createHmac('sha256', Buffer.from(RS, 'hex')).update(msg).digest('base64url');
@@ -391,7 +392,7 @@ test('RR2 a refused redemption changes nothing and leaves the code outstanding: 
   assert.equal((await redeem(d1, B, forB.code)).internal.outcome, 'applied');
   await unchanged(d1, () => redeem(d1, B, forB.code), refused('code_invalid'));
   // The exact schema, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (10)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (11)');
   await unchanged(d1, () => redeem(d1, B, elsewhere.code, { kind: KIND_B }), refused('coord_schema_mismatch'));
 });
 
@@ -784,7 +785,7 @@ test('RA1 every operation checks the caller\'s credential version, status and re
   }
   // The exact schema comes first.
   const s = await setup();
-  exec(s, 'INSERT INTO coord_schema (version) VALUES (10)');
+  exec(s, 'INSERT INTO coord_schema (version) VALUES (11)');
   for (const op of ops(s, 1)) await unchanged(s, op, refused('coord_schema_mismatch'));
 });
 
@@ -1284,5 +1285,6 @@ test('RZ2 coord-roles.js: its imports, no logging, network or other clocks, no c
   assert.deepEqual(readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')),
     ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
       '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql',
-      '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql']);
+      '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql',
+      '0010_artifact_verification.sql']);
 });

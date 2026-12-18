@@ -323,7 +323,7 @@ test('DI5 domain requirements: checked inside the transaction after every kernel
   // the requirement, read inside the transaction, refuses it; nothing is written. Back in the project, the identical
   // request is decided as built.
   const input = Object.freeze({ kind: K.collective, project_id: q, version_id: v, outcome: 'accept', reason: '', grant_id: gS,
-    rev: modRev(d1, v), reviews: okReviews(d1, v, S), consents: liveConsents(d1, v), nonce: nonce() });
+    rev: modRev(d1, v), reviews: okReviews(d1, v, S), consents: liveConsents(d1, v), artifacts: [], nonce: nonce() });
   const cS = await cred(S);
   const left = late(d1, () => leave(d1, C, q, mC, K.collective));
   const before = history(d1);
@@ -356,7 +356,7 @@ test('DI5 domain requirements: checked inside the transaction after every kernel
   const gDo = await appoint(d1, A, D, 'reviewer', K.lab);
   const both = async (version) => decideVersion(d1, BOTH, await cred(F), { kind: K.lab, project_id: po, version_id: version,
     outcome: 'accept', reason: '', grant_id: gFo, rev: modRev(d1, version), reviews: okReviews(d1, version, F),
-    consents: liveConsents(d1, version), nonce: nonce() });
+    consents: liveConsents(d1, version), artifacts: [], nonce: nonce() });
   for (const [creator, label] of [[B, 'owner'], [G, 'member']]) {
     const version = (await applied(subjectS(d1, creator, po, doc({ creator: label }), lab))).version_id;
     await applied(reviewR(d1, D, po, version, gDo, lab));
@@ -389,7 +389,7 @@ test('DI5 domain requirements: checked inside the transaction after every kernel
     await unchanged(d1, () => decideD(d1, A, p, w, gAk, { ...lab, outcome }), refused('decider_unassigned'), undefined, outcome);
   }
   const accepted = Object.freeze({ kind: K.lab, project_id: p, version_id: w, outcome: 'accept', reason: '', grant_id: gAp,
-    rev: modRev(d1, w), reviews: okReviews(d1, w, A), consents: liveConsents(d1, w), nonce: nonce() });
+    rev: modRev(d1, w), reviews: okReviews(d1, w, A), consents: liveConsents(d1, w), artifacts: [], nonce: nonce() });
   const cA = await cred(A);
   await applied(decideVersion(d1, DOMAINS, cA, accepted));
   // The kernel's replay check stands: once the project grant it named is revoked, the acknowledgement is refused, although

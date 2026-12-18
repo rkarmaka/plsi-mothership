@@ -7,15 +7,21 @@
 // (EF7); parameters copied from the stored declaration only, no URL locator, and the snapshot bound (EF8, EF9); the
 // staged types (EF10); the exact intended set against every defective statement, each at its own condition (EF12); the
 // composition contract, one outbox result per change, with the maximal decision in 13 statements (EF13).
-// LABELLED SYNTHETIC: every producer here is a test's (coord-execution-synthetic.js), registered in the test's own store;
-// migration 0009 registers none. Kinds, ids and content are synthetic. Evidence: node:sqlite only.
+// 008F.3: migration 0010 registers subject_create, version_create and artifact_verify as the producers of
+// artifact_snapshot, and version creation writes its own snapshot outbox. EF3, EF6, EF8 and EF9 therefore test that
+// real producer (no registration, no added statement); the composition tests (EF5, EF12, EF13), whose outbox parts carry
+// two types in one statement, ride on a LABELLED carrier instead, a revise decision registered here for both types,
+// because one change has one outbox result (EF4) and version creation already has its own.
+// LABELLED SYNTHETIC: every other producer here is a test's (coord-execution-synthetic.js), registered in the test's own
+// store. Kinds, ids and content are synthetic. Evidence: node:sqlite only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { A, B, C, D, K, S, UNKNOWN, applied, appoint, appointP, consentC, count, decideD, doc, get, liveConsents, losing,
   modRev, nonce, okReviews, project, reviewR, rows, subjectS, versionS, withDraw, world } from './coord-synthetic.js';
-import { executor, insertRow, outboxWorld, producing, refusedBy, registerProducer, split, syntheticProducer } from
+import { cancelE, executor, insertRow, outboxWorld, producing, refusedBy, registerProducer, split, syntheticProducer } from
   './coord-execution-synthetic.js';
+import { sourced } from './coord-artifact-synthetic.js';
 import { EFFECT_TYPES, MAX_SNAPSHOTS, outbox } from '../public/_worker.js/coord-effects.js';
 import { CURRENT } from '../public/_worker.js/coord-op.js';
 import { isId, newId } from '../public/_worker.js/coord-ids.js';
@@ -30,18 +36,41 @@ const counting = (inner, sizes) => ({ prepare: (s) => inner.prepare(s), batch: (
 const fresh = (e) => ({ state: e.state, attempts: e.attempts, attempt: e.attempt, result: e.result, not_before: e.not_before,
   updated_at: e.updated_at, last_event: e.last_event });
 
-// A store where version creation produces snapshots and a sync (LABELLED registrations), with a project of A's.
+const both = () => outbox(['artifact_snapshot', 'projection_sync']);
+// A store with a project of B's and its artifact-free subject; B authors every version, so A (the kind's first steward)
+// is independent of the work.
 async function versionWorld() {
   const d1 = await outboxWorld();
-  registerProducer(d1, 'artifact_snapshot', 'version_create');
-  registerProducer(d1, 'projection_sync', 'version_create');
-  const p = await project(d1, A);
-  const s = await applied(subjectS(d1, A, p, content(0)));
+  const p = await project(d1, B);
+  await sourced(d1, p); // 008F.3 final review: artifact-bearing versions need the project's live source
+  const s = await applied(subjectS(d1, B, p, content(0)));
   return { d1, p, o: s.subject_id, v1: s.version_id };
 }
-const successor = (d1, w, n, { parts = [outbox(['artifact_snapshot', 'projection_sync'])], seen = {}, nonce: m = nonce(),
-  binding, over } = {}) => versionS(d1, A, w.p, w.o, get(d1, 'SELECT id FROM coord_versions WHERE subject_id = ?1 ORDER BY n DESC LIMIT 1', w.o).id,
-  content(n, over), { nonce: m, binding: binding ?? producing(d1, parts, seen) });
+const headOf = (d1, o) => get(d1, 'SELECT id FROM coord_versions WHERE subject_id = ?1 ORDER BY n DESC LIMIT 1', o).id;
+const sending = (d1, seen) => ({ prepare: (s) => d1.prepare(s), batch: (l) => { seen.count = l.length; return d1.batch(l); } });
+// The next version declaring n references, by the real operation: since 008F.3 its own batch writes its snapshot
+// effects (0010), and seen.count is the batch's size.
+const successor = (d1, w, n, { seen = {}, nonce: m = nonce(), binding, over } = {}) => versionS(d1, B, w.p, w.o,
+  headOf(d1, w.o), content(n, over), { nonce: m, binding: binding ?? sending(d1, seen) });
+// LABELLED CARRIER: versionWorld with the decision registered as a producer of both built types. prepared(): a new head
+// declaring n references (the real operation), its own snapshot effects cancelled by A, so that each reference needs an
+// effect again. carried(): A's revise decision of it (7 statements), carrying the outbox parts (producing()).
+async function carrierWorld() {
+  const w = await versionWorld();
+  registerProducer(w.d1, 'artifact_snapshot', 'decide');
+  registerProducer(w.d1, 'projection_sync', 'decide');
+  return w;
+}
+let uniquely = 7000; // each prepared version declares its own sizes, so none repeats its parent (no_change)
+async function prepared(w, n, over = { bytes: (uniquely += 1) }) {
+  const v = (await applied(successor(w.d1, w, n, { over }))).version_id;
+  for (const e of rows(w.d1, "SELECT id, attempts FROM coord_effects WHERE version_id = ?1 AND state = 'pending'", v)) {
+    await applied(cancelE(w.d1, A, e.id, 'pending', e.attempts));
+  }
+  return v;
+}
+const carried = (w, v, { parts = [both()], seen = {}, nonce: m = nonce(), binding } = {}) => decideD(w.d1, A, w.p, v,
+  w.d1.grants.owned, { outcome: 'revise', nonce: m, binding: binding ?? producing(w.d1, parts, seen) });
 
 test('EF1 the builder: a fixed type list; one statement over authoritative rows; drawn ids; nothing from a request', () => {
   assert.deepEqual([...EFFECT_TYPES], ['artifact_snapshot', 'projection_sync', 'snapshot_share', 'snapshot_unshare']);
@@ -117,6 +146,8 @@ test('EF2 through the runner alone: one event, one effect tied to it, exact; ref
 });
 
 test('EF3 inside a real operation: a version and its intent commit together, each declared reference exactly once, in the version\'s exact scope', async () => {
+  // 008F.3: version creation is the real producer (0010), no longer a labelled one; it writes snapshots only (the
+  // composition of types in one statement: EF13).
   const w = await versionWorld();
   const { d1 } = w;
   const seen = {};
@@ -126,17 +157,19 @@ test('EF3 inside a real operation: a version and its intent commit together, eac
   const snaps = effects(d1, "type = 'artifact_snapshot'");
   assert.deepEqual(snaps.map((e) => [e.artifact, e.locator, e.expected_sha256, e.expected_bytes, e.media_type]),
     [1, 2, 3].map((i) => [art(i).name, art(i).locator, art(i).bytes_sha256, art(i).bytes, art(i).media_type]));
-  for (const e of [...snaps, ...effects(d1, "type = 'projection_sync'")]) {
+  for (const e of snaps) {
     assert.equal(e.create_event, ev.id);
     assert.equal(e.kind, K.owned);
     assert.deepEqual(fresh(e), { state: 'pending', attempts: 0, attempt: null, result: null, not_before: ev.at, updated_at: ev.at,
       last_event: ev.id });
   }
   assert.ok(snaps.every((e) => e.project_id === w.p && e.subject_id === w.o && e.version_id === out.version_id));
-  assert.equal(count(d1, 'coord_effects', "type = 'projection_sync'"), 1);
-  // A version declaring nothing writes the sync alone; the statement's count says so.
-  await applied(successor(d1, w, 0));
-  assert.equal(count(d1, 'coord_effects'), 5);
+  assert.equal(count(d1, 'coord_effects', "type = 'projection_sync'"), 0); // no sync producer is registered
+  // A version declaring nothing writes no effect and sends no outbox statement.
+  const seen0 = {};
+  await applied(successor(d1, w, 0, { seen: seen0 }));
+  assert.equal(seen0.count, 9);
+  assert.equal(count(d1, 'coord_effects'), 3);
   // A failure at each of the 11 statements leaves no version and no effect.
   for (let at = 1; at < 11; at += 1) {
     const before = d1.dump();
@@ -213,11 +246,12 @@ test('EF4 the budget (F18): the maximal decision, 11 statements, with two counte
 });
 
 test('EF5 a missing, extra, duplicated or misdirected effect aborts its whole change: the count, the post-conditions and the database each refuse it alone', async () => {
-  const w = await versionWorld();
+  // 008F.3: carried by the LABELLED revise decision (carrierWorld), since version creation now has its own outbox.
+  const w = await carrierWorld();
   const { d1 } = w;
   // Rewrites of the outbox statement (SQL as the producer would send it, before translation), and which layer catches it.
   const variant = (name, rewrite, post = (p) => p, rows = (r) => r) => {
-    const box = outbox(['artifact_snapshot', 'projection_sync']);
+    const box = both();
     const changed = rewrite(box.effect.sql);
     assert.notEqual(changed, box.effect.sql, `${name}: the rewrite applies`);
     return { ...box, effect: { sql: changed, rows: rows(box.effect.rows) }, post: post(box.post) };
@@ -226,7 +260,9 @@ test('EF5 a missing, extra, duplicated or misdirected effect aborts its whole ch
     ['one reference left out (count)', variant('a', (s) => s.replace('AND ids.key = a.key', "AND ids.key = a.key AND a.key > 0"))],
     ['each reference twice, count adjusted (database: one effect per target and event)', variant('b',
       (s) => s.replace('AND ids.key = a.key', 'AND (ids.key = a.key OR ids.key = a.key + 10)'), (p) => p,
-      (r) => r.replace('(SELECT v.artifacts', '(SELECT 2 * v.artifacts'))],
+      (r) => { const t = r.replace('(SELECT count(*) FROM coord_versions AS v', '(SELECT 2 * count(*) FROM coord_versions AS v');
+        assert.notEqual(t, r, 'the count rewrite applies');
+        return t; })],
     ['a second sync, count adjusted (database: one effect per target and event)', variant('c',
       (s) => `${s} UNION ALL ${s.split(' UNION ALL ')[1].replace('@outbox_sync_id', "'f_' || lower(hex(randomblob(16)))")}`,
       (p) => p, (r) => `${r} + 1`)],
@@ -238,8 +274,9 @@ test('EF5 a missing, extra, duplicated or misdirected effect aborts its whole ch
       "SELECT 'f_' || lower(hex(randomblob(16))),"))],
   ];
   for (const [why, part] of cases) {
+    const v = await prepared(w, 2);
     const before = d1.dump();
-    const out = await successor(d1, w, 2, { parts: [part] });
+    const out = await carried(w, v, { parts: [part] });
     // Safety probe: a defective outbox statement that commits means nothing in the transaction stopped it.
     if (out.internal.outcome !== 'unknown') console.log(`${why}: committed (safety probe)`);
     assert.deepEqual(out.external, UNKNOWN, why);
@@ -247,44 +284,52 @@ test('EF5 a missing, extra, duplicated or misdirected effect aborts its whole ch
   }
   // The post-conditions alone: in a LABELLED store whose database scope and declaration rules were dropped, a
   // misdirected kind and an altered parameter are still refused before commit.
-  const w2 = await versionWorld();
+  const w2 = await carrierWorld();
   w2.d1.raw.exec('DROP TRIGGER coord_effects_insert_matches; DROP TRIGGER coord_effects_declared');
   for (const i of [3, 4]) {
+    const v = await prepared(w2, 2);
     const before = w2.d1.dump();
-    assert.deepEqual((await successor(w2.d1, w2, 2, { parts: [cases[i][1]] })).external, UNKNOWN, cases[i][0]);
+    assert.deepEqual((await carried(w2, v, { parts: [cases[i][1]] })).external, UNKNOWN, cases[i][0]);
     assert.equal(w2.d1.dump(), before, cases[i][0]);
   }
   // ... and the same parts with their post-conditions accepted there: the dropped rules were what refused them above.
   for (const i of [3, 4]) {
-    const o = await successor(w2.d1, w2, i, { parts: [{ ...cases[i][1], post: [] }] });
+    const o = await carried(w2, await prepared(w2, i), { parts: [{ ...cases[i][1], post: [] }] });
     assert.equal(o.internal.outcome, 'applied', cases[i][0]);
   }
   // And a misdirected kind with the post-conditions removed is refused by the database alone.
   const bare = { ...cases[3][1], post: [] };
+  const v = await prepared(w, 2);
   const before = d1.dump();
-  assert.deepEqual((await successor(d1, w, 2, { parts: [bare] })).external, UNKNOWN);
+  assert.deepEqual((await carried(w, v, { parts: [bare] })).external, UNKNOWN);
   assert.equal(d1.dump(), before);
 });
 
 test('EF6 a lost response and the identical request: one version, one set of effects; a request reused with other content is refused', async () => {
+  // 008F.3: the real producer (version creation's own outbox, two snapshots).
   const w = await versionWorld();
   const { d1 } = w;
   const n = nonce();
-  const parts = [outbox(['artifact_snapshot', 'projection_sync'])];
   const lost = await successor(d1, w, 2, { nonce: n, binding: { prepare: (s) => d1.prepare(s),
-    batch: async (l) => { await producing(d1, parts).batch(l); throw new Error('lost'); } } });
+    batch: async (l) => { await d1.batch(l); throw new Error('lost'); } } });
   assert.deepEqual(lost.external, UNKNOWN);
-  assert.equal(count(d1, 'coord_effects'), 3);
+  assert.equal(count(d1, 'coord_effects'), 2);
   const head = get(d1, 'SELECT id FROM coord_versions WHERE subject_id = ?1 ORDER BY n DESC LIMIT 1', w.o).id;
-  // The identical request after the commit: replayed, and the outbox statement inside it writes nothing (its count is 0).
-  const again = await versionS(d1, A, w.p, w.o, get(d1, 'SELECT parent FROM coord_versions WHERE id = ?1', head).parent, content(2),
-    { nonce: n, binding: producing(d1, [outbox(['artifact_snapshot', 'projection_sync'])]) });
+  // The identical request after the commit: replayed, writing nothing (no second version, no second set of effects).
+  const again = await versionS(d1, B, w.p, w.o, get(d1, 'SELECT parent FROM coord_versions WHERE id = ?1', head).parent, content(2),
+    { nonce: n });
   assert.equal(again.internal.outcome, 'replayed');
-  assert.equal(count(d1, 'coord_effects'), 3);
+  assert.equal(count(d1, 'coord_effects'), 2);
   assert.equal(count(d1, 'coord_versions', `subject_id = '${w.o}'`), 2);
+  // The same nonce with other content is request_reused, writing nothing.
+  const before = d1.dump();
+  const reused = await versionS(d1, B, w.p, w.o, get(d1, 'SELECT parent FROM coord_versions WHERE id = ?1', head).parent,
+    content(3), { nonce: n });
+  assert.deepEqual(reused.external, { ok: false, error: 'request_reused' });
+  assert.equal(d1.dump(), before);
 });
 
-test('EF7 no executor and no production action creates intent: an executor\'s event is refused as a producer, 0009 registers none, nothing produces', async () => {
+test('EF7 no executor and no unregistered action creates intent: an executor\'s event is refused as a producer; 0009 registers none, 0010 only the snapshot producers', async () => {
   const w = await versionWorld();
   const { d1 } = w;
   const { xid } = await executor(d1);
@@ -298,9 +343,12 @@ test('EF7 no executor and no production action creates intent: an executor\'s ev
   const effect = { id: newId('f'), type: 'projection_sync', kind: K.owned, created_at: ev.at, create_event: ev.id, state: 'pending',
     attempts: 0, not_before: ev.at, updated_at: ev.at, last_event: ev.id };
   refusedBy(d1, 'coord_effects: an executor creates no effect', () => insertRow(d1, 'coord_effects', effect), 'an executor\'s event');
-  // A fresh store: no producer at all, so every effect is refused, whatever its event.
+  // A fresh store: only 0010's registrations (008F.3: snapshots by subject_create, version_create, artifact_verify), so
+  // every other effect is refused, whatever its event.
   const fresh = await world();
-  assert.equal(count(fresh, 'coord_effect_producers'), 0);
+  assert.deepEqual(rows(fresh, 'SELECT type, action FROM coord_effect_producers ORDER BY type, action'), [
+    { type: 'artifact_snapshot', action: 'artifact_verify' }, { type: 'artifact_snapshot', action: 'subject_create' },
+    { type: 'artifact_snapshot', action: 'version_create' }]);
   const p = await project(fresh, A);
   const box = outbox(['projection_sync']);
   const before = fresh.dump();
@@ -308,29 +356,41 @@ test('EF7 no executor and no production action creates intent: an executor\'s ev
   assert.equal(fresh.dump(), before);
 });
 
-test('EF11 sources: no production module calls the builder, writes the registry or inserts an effect; 0009 registers no producer', () => {
+test('EF11 sources: only the registered producers call the builder; no module writes the registry or inserts an effect but the builder; 0009 registers no producer, 0010 three', () => {
   const dir = new URL('../public/_worker.js/', import.meta.url);
   for (const f of readdirSync(dir)) {
     const code = readFileSync(new URL(f, dir), 'utf8').split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
-    assert.equal(/\boutbox\(/.test(code), f === 'coord-effects.js', f);
+    // 008F.3: version and subject creation (coord-subjects.js) and the verification request (coord-artifacts.js).
+    assert.equal(/\boutbox\(/.test(code), ['coord-effects.js', 'coord-subjects.js', 'coord-artifacts.js'].includes(f), f);
     assert.doesNotMatch(code, /\b(INSERT|REPLACE)\b[^;]*\bcoord_effect_producers\b/i, f);
     assert.equal(/INSERT INTO coord_effects\b/.test(code), f === 'coord-effects.js', f);
   }
   assert.doesNotMatch(readFileSync(new URL('../migrations/0009_executors_outbox.sql', import.meta.url), 'utf8'),
     /INSERT INTO coord_effect_producers/);
+  const m10 = readFileSync(new URL('../migrations/0010_artifact_verification.sql', import.meta.url), 'utf8');
+  assert.deepEqual([...m10.matchAll(/INSERT INTO coord_effect_producers[^;]*;/g)].map((x) => x[0].replace(/\s+/g, ' ')),
+    ["INSERT INTO coord_effect_producers (type, action) VALUES ('artifact_snapshot', 'subject_create'), "
+      + "('artifact_snapshot', 'version_create'), ('artifact_snapshot', 'artifact_verify');"]);
 });
 
 test('EF8 parameters come from the stored declaration only: a URL or any other locator class never becomes an effect', async () => {
   const w = await versionWorld();
   const { d1 } = w;
+  // 008F.3: such a version is refused before anything is sent (locator_unsupported), so neither it nor an effect exists;
+  // 0010's content rule and 0009's effect rule refuse the same at the database (coord-artifact-rules.test.js).
   for (const locator of ['https://drive.google.com/file/d/x', 'drive:folder/AAAAAAAAAAAAAAAAAAAA', 'drive:file/short',
     `drive:file/${'A'.repeat(81)}`, 'drive:file/AAAAAAAAAAAAAAAAAAA!', 'file:///etc/passwd', 'DRIVE:FILE/AAAAAAAAAAAAAAAAAAAA']) {
     const before = d1.dump();
-    assert.deepEqual((await successor(d1, w, 1, { over: { locator } })).external, UNKNOWN, locator);
+    d1.control.calls = 0;
+    assert.deepEqual((await successor(d1, w, 1, { over: { locator } })).external, { ok: false, error: 'locator_unsupported' },
+      locator);
+    assert.equal(d1.control.calls, 0, locator);
     assert.equal(d1.dump(), before, locator);
   }
-  // Without the outbox, the same version is accepted as content (the declaration is opaque to the relay, 008E.2).
-  await applied(successor(d1, w, 1, { over: { locator: 'https://example.test/x' }, parts: [outbox(['projection_sync'])] }));
+  // Until 008F.3 the same version was accepted as content when no outbox was added (the declaration was opaque to the
+  // relay, 008E.2); now the locator class is checked for every new version.
+  assert.deepEqual((await successor(d1, w, 1, { over: { locator: 'https://example.test/x' } })).external,
+    { ok: false, error: 'locator_unsupported' });
   // The shortest and longest Drive ids are accepted.
   for (const id of ['A'.repeat(20), `${'a'.repeat(78)}-_`]) {
     await applied(successor(d1, w, 1, { over: { locator: `drive:file/${id}` } }));
@@ -338,12 +398,16 @@ test('EF8 parameters come from the stored declaration only: a URL or any other l
 });
 
 test('EF9 at most 25 snapshots per statement: a version declaring 26 references gets no partial intent; its change aborts whole', async () => {
+  // 008F.3: the real producer; a 26th reference is refused before anything is sent (artifact_limit, COORD.limits), and
+  // 0010 caps a new version at 25 (coord-artifact-rules.test.js).
   const w = await versionWorld();
   const { d1 } = w;
   await applied(successor(d1, w, 25));
   assert.equal(count(d1, 'coord_effects', "type = 'artifact_snapshot'"), 25);
   const before = d1.dump();
-  assert.deepEqual((await successor(d1, w, 26)).external, UNKNOWN);
+  d1.control.calls = 0;
+  assert.deepEqual((await successor(d1, w, 26)).external, { ok: false, error: 'artifact_limit' });
+  assert.equal(d1.control.calls, 0);
   assert.equal(d1.dump(), before);
 });
 
@@ -363,13 +427,12 @@ test('EF10 snapshot_share and snapshot_unshare: in the fixed list, refused by th
   }
 });
 
-// Where a successor's batch with the outbox `part` stopped: 'post' (the post-condition statement), 'count' (the outbox's
+// Where the carrier's batch with the outbox `part` stopped: 'post' (the post-condition statement), 'count' (the outbox's
 // count assertion), 'db: <message>' (a database rule at the outbox statement), or 'applied'. The store is unchanged
-// unless it applied. Each call declares its own sizes, so no successor repeats its parent (no_change).
-let sizes = 5000;
+// unless it applied. Each call prepares its own version (prepared(): its own sizes, so no successor repeats its parent);
+// 008F.3 moved the carrier from version creation to a revise decision (carrierWorld).
 async function stopped(w, n, part) {
-  sizes += 1;
-  const over = { bytes: sizes };
+  const v = await prepared(w, n);
   const seen = {};
   const log = {};
   const inner = producing(w.d1, [part], seen);
@@ -381,7 +444,7 @@ async function stopped(w, n, part) {
     }
   } };
   const before = w.d1.dump();
-  const out = await successor(w.d1, w, n, { binding, over });
+  const out = await carried(w, v, { binding });
   if (out.internal.outcome === 'applied') return 'applied';
   assert.deepEqual(out.external, UNKNOWN);
   assert.equal(w.d1.dump(), before);
@@ -393,10 +456,9 @@ async function stopped(w, n, part) {
 }
 
 test('EF12 the exact intended set: every defective outbox statement is refused before commit at its own condition; each is otherwise valid', async () => {
-  const w = await versionWorld();
+  const w = await carrierWorld();
   const { d1 } = w;
   const POSITION = 'f.id = (SELECT ids.value FROM json_each(@outbox_snapshot_ids) AS ids WHERE ids.key = a.key) AND ';
-  const both = () => outbox(['artifact_snapshot', 'projection_sync']);
   // A defective part: the statement rewritten (asserted to apply), its count and its post-conditions as given.
   const part = (box, rewrite, { rows = (r) => r, post = (p) => p } = {}) => {
     const sql = rewrite(box.effect.sql);
@@ -411,14 +473,13 @@ test('EF12 the exact intended set: every defective outbox statement is refused b
   const dropping = (...which) => (p) => p.filter((c) => !which.some((w) => w(c)));
   const sync = (sql, change) => { const [snap, s] = sql.split(' UNION ALL '); assert.ok(s); return `${snap} UNION ALL ${change(s)}`; };
   assert.ok(both().post.some((c) => isSnapshot(c) && c.includes(POSITION)), 'each snapshot is bound to the id drawn at its position');
-  // An earlier producing event of the same kind with no effect yet (e2): a successor created without the outbox, made
-  // afresh before each case.
+  // An earlier producing event of the same kind with no effect yet (e2): a carrier decision made without the outbox (its
+  // version's own snapshot effects cancelled), made afresh before each case.
   let e2;
   const freshE2 = async () => {
-    sizes += 1;
-    await applied(versionS(d1, A, w.p, w.o, get(d1, 'SELECT id FROM coord_versions WHERE subject_id = ?1 ORDER BY n DESC LIMIT 1',
-      w.o).id, content(1, { bytes: sizes })));
-    e2 = get(d1, "SELECT id FROM coord_events WHERE action = 'version_create' ORDER BY rowid DESC LIMIT 1").id;
+    const v = await prepared(w, 1);
+    await applied(decideD(d1, A, w.p, v, d1.grants.owned, { outcome: 'revise' }));
+    e2 = get(d1, "SELECT id FROM coord_events WHERE action = 'decide' ORDER BY rowid DESC LIMIT 1").id;
     assert.equal(count(d1, 'coord_effects', `create_event = '${e2}'`), 0);
   };
   const ofE2 = (s) => s.replace('FROM coord_events AS ev WHERE ev.key = @key AND ev.attempt = @attempt',
@@ -452,10 +513,12 @@ test('EF12 the exact intended set: every defective outbox statement is refused b
     ['an extra effect of this event (a second sync)', 2, () => part(both(), (s) => `${s} UNION ALL ${s.split(' UNION ALL ')[1]
       .replace('@outbox_sync_id', "'f_' || lower(hex(randomblob(16)))")}`, { rows: (r) => `${r} + 1` }),
     'db: coord_effects: id taken, or the event already created this effect'],
-    // (two rules refuse it: node:sqlite fires the later-created one first; the post-conditions alone, below)
+    // (two rules refuse it, three when the parent's references have live effects (0010): node:sqlite fires the
+    // later-created one first; the post-conditions alone, below)
     ['another version\'s scope', 2, () => part(both(), (s) => s.replace('v.subject_id, v.id, json_extract', 'v.subject_id, v.parent, json_extract')),
       ['db: coord_effects: a new effect matches a producing event and its scope',
-        'db: coord_effects: a snapshot copies one reference its version declares']],
+        'db: coord_effects: a snapshot copies one reference its version declares',
+        'db: coord_effects: one live snapshot per reference, and none while it is verified']],
     ['another locator than declared', 2, () => part(both(), (s) => s.replace("json_extract(a.value, '$.locator'),",
       "'drive:file/B' || substr(json_extract(a.value, '$.locator'), 13),")), 'db: coord_effects: a snapshot copies one reference its version declares'],
     ['another declaration\'s name', 2, () => part(both(), (s) => s.replace("json_extract(a.value, '$.name'),",
@@ -467,10 +530,13 @@ test('EF12 the exact intended set: every defective outbox statement is refused b
     assert.ok([].concat(where).includes(got), `${why}: ${got}`);
     if (control) assert.equal(await stopped(w, n, control()), 'applied', `${why}: otherwise valid`);
   }
-  // The same scope and parameter defects with the database's scope and declaration rules dropped (LABELLED store): the
-  // post-conditions alone refuse each, and accept it once the snapshot condition is removed.
-  const w2 = await versionWorld();
-  w2.d1.raw.exec('DROP TRIGGER coord_effects_insert_matches; DROP TRIGGER coord_effects_declared');
+  // The same scope and parameter defects with the database's scope, declaration and (0010) per-reference and source
+  // rules dropped (LABELLED store): the post-conditions alone refuse each, and accept it once the snapshot condition is
+  // removed.
+  const w2 = await carrierWorld();
+  w2.d1.raw.exec('DROP TRIGGER coord_effects_insert_matches; DROP TRIGGER coord_effects_declared; '
+    + 'DROP TRIGGER coord_effects_snapshot_fresh; DROP INDEX coord_effects_snapshot_live; '
+    + 'DROP TRIGGER coord_effects_snapshot_source');
   const other = await project(w2.d1, A);
   for (const rewrite of [(s) => s.replace('v.subject_id, v.id, json_extract', 'v.subject_id, v.parent, json_extract'),
     (s) => s.replace(/('artifact_snapshot', ev\.kind, )[^,]+(, v\.subject_id)/, `$1'${other}'$2`),
@@ -488,22 +554,24 @@ test('EF12 the exact intended set: every defective outbox statement is refused b
 });
 
 test('EF13 the composition contract: one outbox result per producing change, one or several effects in its one statement under their drawn ids; the maximal decision with it is 13 statements, undone whole at each; a replay writes nothing', async () => {
-  // Several effects through one statement: a version declaring three references gets exactly its four intended effects,
-  // each under the id drawn for it, in 11 statements (version creation's 9, the outbox statement and its count).
-  const w = await versionWorld();
+  // Several effects through one statement: a change naming a version that declares three references gets exactly its four
+  // intended effects, each under the id drawn for it, in 9 statements (the carrier decision's 7, the outbox statement
+  // and its count). 008F.3: carried by the LABELLED revise decision (version creation, its 11 with snapshots only: EF3).
+  const w = await carrierWorld();
   const box = outbox(['artifact_snapshot', 'projection_sync']);
   const seen = {};
-  const made = await applied(successor(w.d1, w, 3, { parts: [box], seen }));
-  assert.equal(seen.count, 11);
-  const ev = get(w.d1, "SELECT id FROM coord_events WHERE action = 'version_create' AND version_id = ?1", made.version_id).id;
+  const v3 = await prepared(w, 3);
+  await applied(carried(w, v3, { parts: [box], seen }));
+  assert.equal(seen.count, 9);
+  const ev = get(w.d1, "SELECT id FROM coord_events WHERE action = 'decide' AND version_id = ?1", v3).id;
   const ids = JSON.parse(box.values.outbox_snapshot_ids);
   assert.deepEqual(rows(w.d1, 'SELECT id, type, artifact FROM coord_effects WHERE create_event = ?1 ORDER BY artifact', ev), [
     { id: box.values.outbox_sync_id, type: 'projection_sync', artifact: null },
     { id: ids[0], type: 'artifact_snapshot', artifact: 'a1.csv' }, { id: ids[1], type: 'artifact_snapshot', artifact: 'a2.csv' },
     { id: ids[2], type: 'artifact_snapshot', artifact: 'a3.csv' }]);
   // The maximal decision (a syn_lab acceptance, 11 statements) with its one outbox statement and count: 13 as sent. Its
-  // version declares no artifact (syn_lab allows none, and 0008 accepts no artifact-bearing version until 008F.3), so the
-  // snapshot part writes no row and its count says so: one effect, the sync.
+  // version declares no artifact (syn_lab allows none), so the snapshot part writes no row and its count says so: one
+  // effect, the sync. (008F.3: an artifact-bearing acceptance is 13 without any outbox; none is in a decision, F18.)
   const lab = async () => {
     const d1 = await outboxWorld({ domains: true });
     registerProducer(d1, 'artifact_snapshot', 'decide');

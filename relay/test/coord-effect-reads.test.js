@@ -13,6 +13,7 @@ import { A, B, C, D, K, T0, appoint, applied, cred, get, nonce, refused } from '
 import { restrictIdentity } from '../public/_worker.js/coord-restrict.js';
 import { XENV, attemptOf, cancelE, claimX, effectOf, execWorld, executor, listX, observeX, rawAttempts, readX, reportS, reportX,
   revokeX, snapshotEffect, syncEffect, xcred } from './coord-execution-synthetic.js';
+import { evidenceFor, liveSource, snapX } from './coord-artifact-synthetic.js';
 import { listEffects, readEffect, executionReport } from '../public/_worker.js/coord-effect-reads.js';
 import { COORD } from '../public/_worker.js/config.js';
 
@@ -101,14 +102,17 @@ test('XV4 one exact effect in any state; an item has the effect\'s parameters, i
   const { d1, X, Y } = w;
   const [s, p, o, v] = await snapshotEffect(d1);
   const a = (await applied(claimX(d1, X, s, 0))).attempt.attempt_id;
-  await applied(reportX(d1, X, s, a, 'succeeded', { ref: 'obj:42' }));
+  // 008F.3: a snapshot is done only through its verified report (LABELLED synthetic evidence); its snapshot is the
+  // attempt's reference.
+  const snapshot = `drive:file/${'S'.repeat(30)}`;
+  await applied(snapX(d1, X, s, a, evidenceFor(d1, s, liveSource(d1, p), { snapshot })));
   const out = await got(readX(d1, X, s));
   assert.deepEqual(Object.keys(out.effect).sort(), [...ITEM_KEYS].sort());
   assert.deepEqual(Object.keys(out.effect.attempt).sort(), [...ATTEMPT_KEYS].sort());
   assert.deepEqual(out.effect, { effect_id: s, type: 'artifact_snapshot', state: 'done', attempts: 1, not_before: T0, result: null,
     created_at: T0, updated_at: T0, project_id: p, subject_id: o, version_id: v, artifact: 'a1.csv', locator: `drive:file/${'A'.repeat(20)}`,
     expected_sha256: '1'.repeat(64), expected_bytes: 7, media_type: 'text/csv',
-    attempt: { attempt_id: a, n: 1, claimed_at: T0, expires_at: T0 + COORD.execution.lease, outcome: 'succeeded', external_ref: 'obj:42', mine: true } });
+    attempt: { attempt_id: a, n: 1, claimed_at: T0, expires_at: T0 + COORD.execution.lease, outcome: 'succeeded', external_ref: snapshot, mine: true } });
   const text = JSON.stringify(out);
   assert.doesNotMatch(text, new RegExp(`${X}|${Y}|e_[0-9a-f]{32}|plsx1|plsr1`));
   assert.deepEqual((await readX(d1, X, 'f_' + '0'.repeat(32))).external, refused('effect_not_found'));
@@ -233,7 +237,7 @@ test('XV8 reads write nothing, take one batch, and answer no credential, secret 
   assert.deepEqual((await reportS(d1, A)).external, refused('coord_unavailable'));
   d1.control.down = false;
   // A schema other than exactly 1..9 refuses every read.
-  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (10)');
+  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (11)');
   assert.deepEqual((await listX(d1, X, 'claimable')).external, refused('coord_schema_mismatch'));
   assert.deepEqual((await reportS(d1, A)).external, refused('coord_schema_mismatch'));
 });

@@ -18,6 +18,7 @@ import { revokeRole } from '../public/_worker.js/coord-roles.js';
 import { defineDomain, registry } from '../public/_worker.js/coord-domains.js';
 import { leaveProject } from '../public/_worker.js/coord-membership.js';
 import * as states from './coord-states.js';
+import { sourced, withRefs } from './coord-artifact-synthetic.js';
 import { A, B, C, COLLECTIVE, D, DOMAINS, DOMAIN_TABLES, E, F, G, K, LAB, S, UNKNOWN, applied, appoint, appointP, consentC, count,
   cred, decideD, doc, get, liveConsents, losing, member, modRev, nonce, okReviews, project, refused, reviewR, rewriting, rows,
   subjectS, unchanged, versionS, withdrawC, withoutCheck, world } from './coord-synthetic.js';
@@ -115,18 +116,20 @@ test('DB2 independence, identity counting, exact grants, quorum, consent, eviden
   const v2 = (await applied(versionS(d1, B, x.p, x.o, x.v, doc({ v: 2 }), lab))).version_id;
   await refuse(() => versionS(d1, C, x.p, x.o, x.v, doc({ v: 3 }), lab), 'state_changed', 'a stale parent');
   assert.ok(v2);
-  // Artifacts: under a syn_lab that allows references (another registry), such a version is still never accepted, and
-  // nothing is recorded; its rejection is recorded as such.
+  // Artifacts: under a syn_lab that allows references (another registry), such a version is never reviewed or accepted
+  // before its artifacts are verified (008F.3; before it, never accepted), and nothing is recorded; its rejection is
+  // recorded as such. Its locator is of the one class (008F.3: 'x:y' is now locator_unsupported).
   const LABX = registry(defineDomain({ ...LAB, artifacts: 'referenced' }), COLLECTIVE);
+  await sourced(d1, x.p, { kind: K.lab }); // 008F.3 final review: artifact-bearing versions need a live source
   const art = await applied(createSubject(d1, LABX, await cred(B), { kind: K.lab, project_id: x.p, contributors: [],
-    content: doc({ artifacts: [{ name: 'a.csv', locator: 'x:y', bytes_sha256: 'ab'.repeat(32), bytes: 1, media_type: 'text/csv' }] }),
-    nonce: nonce() }));
+    content: withRefs(1), nonce: nonce() }));
   const va = art.version_id;
-  await applied(reviewR(d1, D, x.p, va, x.gD, lab));
+  await refuse(() => reviewR(d1, D, x.p, va, x.gD, lab), 'artifacts_unverified', 'a review before verification');
   await applied(consentC(d1, B, x.p, va, { ...lab, agreement: LAB_TEXT }));
   const asked = async (outcome) => decideVersion(d1, LABX, await cred(F), { kind: K.lab, project_id: x.p, version_id: va, outcome,
     reason: outcome === 'accept' ? '' : 'evidence', grant_id: x.gF, rev: modRev(d1, va),
-    reviews: outcome === 'accept' ? okReviews(d1, va, F) : [], consents: outcome === 'accept' ? liveConsents(d1, va) : [], nonce: nonce() });
+    reviews: outcome === 'accept' ? okReviews(d1, va, F) : [], consents: outcome === 'accept' ? liveConsents(d1, va) : [],
+    artifacts: [], nonce: nonce() });
   await refuse(() => asked('accept'), 'artifacts_unverified', 'artifacts');
   await applied(asked('reject'));
   assert.deepEqual(rows(d1, 'SELECT outcome FROM dom_syn_lab_outcomes WHERE version_id = ?1', va), [{ outcome: 'reject' }]);
@@ -258,7 +261,7 @@ test('DB5 a failure at any of the 11 statements aborts the decision with its rec
   const d1 = await world({ domains: true });
   const x = await labReady(d1);
   const input = { kind: K.lab, project_id: x.p, version_id: x.v, outcome: 'accept', reason: '', grant_id: x.gF, rev: modRev(d1, x.v),
-    reviews: okReviews(d1, x.v, F), consents: liveConsents(d1, x.v), nonce: nonce() };
+    reviews: okReviews(d1, x.v, F), consents: liveConsents(d1, x.v), artifacts: [], nonce: nonce() };
   const cF = await cred(F);
   for (let at = 1; at < 11; at += 1) {
     d1.control.between = (i) => { if (i === at) throw new Error('fail'); };
@@ -276,7 +279,7 @@ test('DB6 a lost response after commit and committed replays: records written on
   const d1 = await world({ domains: true });
   const x = await labReady(d1);
   const input = Object.freeze({ kind: K.lab, project_id: x.p, version_id: x.v, outcome: 'accept', reason: '', grant_id: x.gF,
-    rev: modRev(d1, x.v), reviews: okReviews(d1, x.v, F), consents: liveConsents(d1, x.v), nonce: nonce() });
+    rev: modRev(d1, x.v), reviews: okReviews(d1, x.v, F), consents: liveConsents(d1, x.v), artifacts: [], nonce: nonce() });
   const cF = await cred(F);
   assert.deepEqual((await decideVersion(losing(d1), DOMAINS, cF, input)).external, UNKNOWN);
   assert.deepEqual([count(d1, 'coord_decisions'), ...recordCounts(d1)], [1, 1, 1, 0]);

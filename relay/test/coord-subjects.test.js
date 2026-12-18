@@ -21,6 +21,7 @@ import * as states from './coord-states.js';
 import { A, B, C, D, DOMAINS, E, F, G, K, S, T0, UNKNOWN, applied, appoint, appointP, count, cred, doc, get, head, late,
   losing, member, nonce, otherForms, project, refused, refusedWhole, rewriting, rid, rows, subjectS, unchanged, unsent,
   versionS, withDraw, world } from './coord-synthetic.js';
+import { sourced } from './coord-artifact-synthetic.js';
 
 const sha = (text) => `sha256:${createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')}`;
 const TEXT = doc({ title: 'synthetic finding', values: [1, 2, 3] });
@@ -64,7 +65,8 @@ test('SV1 a subject: one event, the subject, version 1, its content and contribu
   const ev = out.internal.event;
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0, actor: B, subject: null, kind: K.owned, role: null, code_id: null,
     grant_id: null, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null, project_id: p, offer_id: null,
-    membership_id: null, subject_id: o, version_id: v, digest: sha(TEXT), review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null });
+    membership_id: null, subject_id: o, version_id: v, digest: sha(TEXT), review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
+    verification_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'subject_create',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'subject_create', principal: B,
       scope: `kind:${K.owned}`, params: { project_id: p, digest: sha(TEXT), contributors: JSON.stringify([C]) } }) });
@@ -79,11 +81,17 @@ test('SV1 a subject: one event, the subject, version 1, its content and contribu
   // The stored body's own SHA-256, computed here by Node, is the version's digest: the relay hashed what it stored.
   assert.equal(sha(get(d1, 'SELECT body FROM coord_version_content').body), get(d1, 'SELECT digest FROM coord_versions').digest);
   assert.deepEqual(changed(before, tables(d1)), SCIENCE);
-  // With artifact references, the version records how many its content declares (syn_owned allows references).
-  const art = doc({ artifacts: [{ name: 'a.csv', locator: 'drive:x', bytes_sha256: 'cd'.repeat(32), bytes: 3, media_type: 'text/csv' },
-    { name: 'b.csv', locator: 'drive:y', bytes_sha256: 'ef'.repeat(32), bytes: 4, media_type: 'text/csv' }] });
+  // With artifact references, the version records how many its content declares (syn_owned allows references), and
+  // (008F.3) its event writes one snapshot effect per reference (coord-artifact-verify.test.js); each locator is of the
+  // one class (once 'drive:x' and 'drive:y' were accepted as opaque text).
+  const art = doc({ artifacts: [{ name: 'a.csv', locator: `drive:file/${'x'.repeat(20)}`, bytes_sha256: 'cd'.repeat(32), bytes: 3,
+    media_type: 'text/csv' }, { name: 'b.csv', locator: `drive:file/${'y'.repeat(20)}`, bytes_sha256: 'ef'.repeat(32), bytes: 4,
+    media_type: 'text/csv' }] });
+  await sourced(d1, p); // 008F.3 final review: artifact-bearing versions need a live source
   const withArt = await applied(subjectS(d1, B, p, art));
   assert.equal(get(d1, 'SELECT artifacts FROM coord_versions WHERE id = ?1', withArt.version_id).artifacts, 2);
+  assert.equal(get(d1, "SELECT count(*) AS n FROM coord_effects WHERE type = 'artifact_snapshot' AND version_id = ?1",
+    withArt.version_id).n, 2);
 });
 
 test('SV2 a version: the next number after its exact parent, its own records; earlier versions untouched; 9 statements', async () => {
@@ -190,9 +198,11 @@ test('SV4 the kind and scope: no domain, unknown or uninitialized kinds, another
   await unchanged(d1, () => versionS(d1, B, p, o, mine.version_id, TEXT2), refused('version_not_found'));
   await unchanged(d1, () => versionS(d1, B, p, o, `v_${'0'.repeat(32)}`, TEXT2), refused('version_not_found'));
   // The content rules of the kind's domain: syn_shared allows no artifact reference, syn_owned does.
-  const art = doc({ artifacts: [{ name: 'a', locator: 'x', bytes_sha256: '0'.repeat(64), bytes: 1, media_type: 'a/b' }] });
+  const art = doc({ artifacts: [{ name: 'a', locator: `drive:file/${'0'.repeat(20)}`, bytes_sha256: '0'.repeat(64), bytes: 1,
+    media_type: 'a/b' }] }); // 008F.3: the one locator class (once 'x')
   const s = await project(d1, A, K.shared);
   await unchanged(d1, () => subjectS(d1, A, s, art, { kind: K.shared }), refused('artifacts_unsupported'), 0);
+  await sourced(d1, p); // 008F.3 final review: artifact-bearing versions need a live source
   await applied(subjectS(d1, B, p, art));
   for (const [text, error] of [[' {}', 'content_invalid'], ['[1]', 'content_invalid'], [doc({ a: 'x'.repeat(16380) }),
     'content_too_large'], [doc({ artifacts: [] }), 'artifact_invalid']]) {
@@ -554,8 +564,9 @@ test('SV15 coord-subjects.js: its imports, the tables it writes, no update or de
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const text = source('coord-subjects.js');
   assert.deepEqual([...text.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(), ['config.js',
-    'coord-authority.js', 'coord-codes.js', 'coord-content.js', 'coord-domains.js', 'coord-fields.js', 'coord-ids.js',
-    'coord-op.js', 'research-auth.js']);
+    'coord-authority.js', 'coord-codes.js', 'coord-content.js', 'coord-domains.js', 'coord-effects.js', 'coord-fields.js',
+    'coord-ids.js', 'coord-op.js', 'coord-sources.js', 'research-auth.js']); // 008F.3: the outbox of its snapshot
+  // effects, and (final review) the live source those need
   assert.deepEqual([...new Set([...text.matchAll(/INSERT INTO (\w+)/g)].map((m) => m[1]))].sort(), ['coord_subjects',
     'coord_version_content', 'coord_version_contributors', 'coord_versions']);
   assert.doesNotMatch(text, /\b(UPDATE|DELETE|REPLACE|UPSERT)\b|ON CONFLICT|console\.|\bfetch\(|Date\.now|RELAY_KV|\bimport\(/);
@@ -574,7 +585,8 @@ test('SV15 coord-subjects.js: its imports, the tables it writes, no update or de
 test('SV16 the stored content is exactly the validated text and its digest the relay\'s of it; nothing else commits', async () => {
   const d1 = await world();
   const p = await project(d1, B);
-  const art = { name: 'raw.csv', locator: 'drive:file/1x', bytes_sha256: 'ab'.repeat(32), bytes: 7, media_type: 'text/csv' };
+  await sourced(d1, p); // 008F.3 final review: artifact-bearing versions need a live source
+  const art = { name: 'raw.csv', locator: `drive:file/1${'x'.repeat(19)}`, bytes_sha256: 'ab'.repeat(32), bytes: 7, media_type: 'text/csv' };
   const tail = 'é中\u{1F600}';
   const base = Buffer.byteLength(doc({ artifacts: [art], pad: tail }));
   const full = doc({ artifacts: [art], pad: `${'x'.repeat(16384 - base)}${tail}` }); // exactly 16,384 bytes, multibyte
