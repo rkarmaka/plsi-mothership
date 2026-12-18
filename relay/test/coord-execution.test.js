@@ -21,11 +21,15 @@ import { XENV, attemptOf, authority, claimFor, claimX, effectOf, execWorld, exec
 import { FakeProvider, adapter } from './fake-provider.js';
 import { newId } from '../public/_worker.js/coord-ids.js';
 import { COORD } from '../public/_worker.js/config.js';
-import { HOLD, claimEffect, held, observeEffect, reportAttempt } from '../public/_worker.js/coord-execution.js';
+import { EXECUTABLE, HOLD, claimEffect, held, observeEffect, reportAttempt } from '../public/_worker.js/coord-execution.js';
+import { APPLICABLE, EFFECT_TYPES } from '../public/_worker.js/coord-effects.js';
 import { cancelEffect, requeueEffect } from '../public/_worker.js/coord-effect-controls.js';
 import { executionReport, listEffects, readEffect } from '../public/_worker.js/coord-effect-reads.js';
 
 const LEASE = COORD.execution.lease;
+// The claim's event field, the attempt id only when the effect applies (coord-effects.js APPLICABLE), as sent: matched
+// by the condition's own text, so a test rewrites its structure, not a copy of it (008F.4 moved the condition).
+const ATTEMPT_IF_APPLICABLE = new RegExp(`CASE WHEN ${APPLICABLE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} THEN (\\?\\d+) END`);
 const HELD = Object.freeze({ ...XENV, COORD_EXECUTION_HOLD: '1' });
 const now = (d1) => get(d1, 'SELECT unixepoch() AS t').t;
 const events = (d1, f) => rows(d1, 'SELECT action, actor, kind, executor_id, effect_id, attempt_id, subject, role, grant_id '
@@ -64,7 +68,8 @@ test('XC1 a claim: one open attempt, numbered next, its lease from the service c
     attempt: { attempt_id: a, n: 1, claimed_at: T0, expires_at: T0 + LEASE } });
   const ev = get(d1, "SELECT id FROM coord_events WHERE action = 'effect_claim'").id;
   assert.deepEqual(attemptOf(d1, a), { id: a, effect_id: f, n: 1, executor: X, claimed_at: T0, expires_at: T0 + LEASE,
-    claim_event: ev, outcome: null, failure: null, external_ref: null, closed_at: null, close_event: null });
+    claim_event: ev, outcome: null, failure: null, external_ref: null, closed_at: null, close_event: null,
+    observed_generation: null });
   const e = effectOf(d1, f);
   assert.deepEqual([e.state, e.attempts, e.attempt, e.result, e.not_before, e.updated_at, e.last_event],
     ['claimed', 1, a, null, T0, T0, ev]);
@@ -180,16 +185,10 @@ test('XC4 eligibility: only a pending effect, due, under its attempt limit, appl
   assert.equal((await applied(claimX(d1, X, s2, 0))).state, 'cancelled', 'a decided version');
   const [s3] = await snapshotEffect(d1);
   assert.equal((await applied(claimX(d1, X, s3, 0))).state, 'claimed', 'the undecided head');
-  // A type without an execution definition (LABELLED: 0009's staged refusal dropped in this store only): refused, never
-  // cancelled.
-  const shareX = (await executor(d1, { name: 'share-x', types: ['snapshot_share'] })).xid;
-  registerProducer(d1, 'snapshot_share', 'syn_outbox');
-  d1.raw.exec('DROP TRIGGER coord_effects_staged');
-  const pe = await syntheticProducer(d1, A);
-  const share = newId('f');
-  insertRow(d1, 'coord_effects', { id: share, type: 'snapshot_share', kind: K.owned, created_at: pe.event.at, create_event: pe.event.id,
-    state: 'pending', attempts: 0, not_before: pe.event.at, updated_at: pe.event.at, last_event: pe.event.id });
-  await unchanged(d1, () => claimX(d1, shareX, share, 0), refused('effect_unsupported'), undefined, 'snapshot_share');
+  // Since 008F.4 every type has an execution definition: until then shares and unshares were refused here
+  // (effect_unsupported, with 0009's staged rule dropped in a LABELLED store). Their applicability and target rules are
+  // coord-shares.test.js's; the projection's, coord-projection.test.js's.
+  assert.deepEqual([...EXECUTABLE].sort(), [...EFFECT_TYPES].sort());
   assert.ok(Y);
 });
 
@@ -493,10 +492,10 @@ test('XC12 defective claim and report statements are refused before commit: the 
   // longer applicable, or cancels an applicable sync, is refused by the post-condition only.
   const [s2, p2, o2v, v2] = await snapshotEffect(d2);
   await applied(versionS(d2, B, p2, o2v, v2, doc({ title: 'later' })));
-  await stop2((b) => claimX(d2, w2.X, s2, 0, { binding: b }), (s) => s.replace(/CASE WHEN \(CASE f\.type WHEN 'projection_sync' THEN 1 WHEN 'artifact_snapshot' THEN EXISTS \(SELECT 1 FROM coord_versions AS av WHERE av\.id = f\.version_id AND NOT EXISTS \(SELECT 1 FROM coord_versions AS al WHERE al\.subject_id = av\.subject_id AND al\.n > av\.n\) AND NOT EXISTS \(SELECT 1 FROM coord_decisions AS ad WHERE ad\.version_id = av\.id\) AND NOT EXISTS \(SELECT 1 FROM coord_artifact_verifications AS ah WHERE ah\.version_id = av\.id AND ah\.artifact = f\.artifact AND ah\.invalidated_at IS NULL\)\) ELSE 0 END\) THEN (\?\d+) END/, '($1)'),
+  await stop2((b) => claimX(d2, w2.X, s2, 0, { binding: b }), (s) => s.replace(ATTEMPT_IF_APPLICABLE, '($1)'),
   'an attempt for an inapplicable snapshot');
   const s3 = await syncEffect(d2);
-  await stop2((b) => claimX(d2, w2.X, s3, 0, { binding: b }), (s) => s.replace(/CASE WHEN \(CASE f\.type WHEN 'projection_sync' THEN 1 WHEN 'artifact_snapshot' THEN EXISTS \(SELECT 1 FROM coord_versions AS av WHERE av\.id = f\.version_id AND NOT EXISTS \(SELECT 1 FROM coord_versions AS al WHERE al\.subject_id = av\.subject_id AND al\.n > av\.n\) AND NOT EXISTS \(SELECT 1 FROM coord_decisions AS ad WHERE ad\.version_id = av\.id\) AND NOT EXISTS \(SELECT 1 FROM coord_artifact_verifications AS ah WHERE ah\.version_id = av\.id AND ah\.artifact = f\.artifact AND ah\.invalidated_at IS NULL\)\) ELSE 0 END\) THEN (\?\d+) END/, '(NULL)'),
+  await stop2((b) => claimX(d2, w2.X, s3, 0, { binding: b }), (s) => s.replace(ATTEMPT_IF_APPLICABLE, '(NULL)'),
   'an applicable sync cancelled');
   const c = (await applied(claimX(d2, w2.X, g, 0))).attempt.attempt_id;
   await stop2((b) => reportX(d2, w2.X, g, c, 'succeeded', { binding: b }),

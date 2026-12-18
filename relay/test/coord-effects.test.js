@@ -19,8 +19,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { A, B, C, D, K, S, UNKNOWN, applied, appoint, appointP, consentC, count, decideD, doc, get, liveConsents, losing,
   modRev, nonce, okReviews, project, reviewR, rows, subjectS, versionS, withDraw, world } from './coord-synthetic.js';
-import { cancelE, executor, insertRow, outboxWorld, producing, refusedBy, registerProducer, split, syntheticProducer } from
-  './coord-execution-synthetic.js';
+import { cancelE, executor, insertRow, outboxWorld, producing, refusedBy, registerProducer, split, syntheticProducer,
+  without } from './coord-execution-synthetic.js';
 import { sourced } from './coord-artifact-synthetic.js';
 import { EFFECT_TYPES, MAX_SNAPSHOTS, outbox } from '../public/_worker.js/coord-effects.js';
 import { CURRENT } from '../public/_worker.js/coord-op.js';
@@ -113,7 +113,8 @@ test('EF2 through the runner alone: one event, one effect tied to it, exact; ref
   assert.deepEqual(f, { id: f.id, type: 'projection_sync', kind: K.owned, project_id: null, subject_id: null, version_id: null,
     artifact: null, locator: null, expected_sha256: null, expected_bytes: null, media_type: null, created_at: ev.at,
     create_event: ev.id, state: 'pending', attempts: 0, attempt: null, not_before: ev.at, result: null, updated_at: ev.at,
-    last_event: ev.id });
+    last_event: ev.id, publication_id: null, verification_id: null, generation: null }); // 0011's columns: a LABELLED sync
+  // has no generation (its producer changes no publication)
   // The same request again: answered from its event, no second effect. A refused change creates none.
   const n = nonce();
   await syntheticProducer(d1, A, { nonce: n, binding: losing(d1) });
@@ -329,26 +330,37 @@ test('EF6 a lost response and the identical request: one version, one set of eff
   assert.equal(d1.dump(), before);
 });
 
-test('EF7 no executor and no unregistered action creates intent: an executor\'s event is refused as a producer; 0009 registers none, 0010 only the snapshot producers', async () => {
+test('EF7 no executor and no unregistered action creates intent: an executor\'s event is refused as a producer; 0009 registers none, 0010 only the snapshot producers, 0011 the publication producers', async () => {
   const w = await versionWorld();
   const { d1 } = w;
   const { xid } = await executor(d1);
-  // LABELLED raw state: an executor's event (as 008F.2's operations would write one), and a producer registration of
-  // that action, which no migration makes. The database still refuses an effect created by it.
+  // LABELLED raw state: an executor's event (as 008F.2's operations would write one). Since 0011 effect_observe is a
+  // registered producer of projection_sync (an integrity ending's sync, the one removal-only exception); this
+  // observation ended no publication, so the database still refuses an effect created by it: the executor rule, and the
+  // generation rule (the event wrote no generation), each on its own.
   const ev = { id: newId('e'), key: randomBytes(32).toString('hex'), fingerprint: randomBytes(32).toString('hex'),
     attempt: randomUUID(), at: 1_700_000_000, actor: xid, action: 'effect_observe', kind: K.owned, executor_id: xid,
     effect_id: newId('f') };
   insertRow(d1, 'coord_events', ev);
-  registerProducer(d1, 'projection_sync', 'effect_observe');
   const effect = { id: newId('f'), type: 'projection_sync', kind: K.owned, created_at: ev.at, create_event: ev.id, state: 'pending',
     attempts: 0, not_before: ev.at, updated_at: ev.at, last_event: ev.id };
-  refusedBy(d1, 'coord_effects: an executor creates no effect', () => insertRow(d1, 'coord_effects', effect), 'an executor\'s event');
-  // A fresh store: only 0010's registrations (008F.3: snapshots by subject_create, version_create, artifact_verify), so
-  // every other effect is refused, whatever its event.
+  const EXEC = 'coord_effects: an executor creates no effect';
+  const SHAPE = 'coord_effects: a publication or generation field outside';
+  refusedBy(d1, [EXEC, SHAPE], () => insertRow(d1, 'coord_effects', effect), 'an executor\'s event');
+  assert.ok(without(d1, 'coord_effects_publication_shape', () => insertRow(d1, 'coord_effects', effect)).includes(EXEC));
+  assert.ok(without(d1, 'coord_effects_not_by_executor', () => insertRow(d1, 'coord_effects', effect)).includes(SHAPE));
+  // A fresh store: only 0010's registrations (008F.3: snapshots by subject_create, version_create, artifact_verify) and
+  // 0011's (008F.4: syncs and unshares by the publication changes, shares by publication_request alone), so every other
+  // effect is refused, whatever its event.
   const fresh = await world();
   assert.deepEqual(rows(fresh, 'SELECT type, action FROM coord_effect_producers ORDER BY type, action'), [
     { type: 'artifact_snapshot', action: 'artifact_verify' }, { type: 'artifact_snapshot', action: 'subject_create' },
-    { type: 'artifact_snapshot', action: 'version_create' }]);
+    { type: 'artifact_snapshot', action: 'version_create' }, { type: 'projection_sync', action: 'consent_withdraw' },
+    { type: 'projection_sync', action: 'effect_observe' }, { type: 'projection_sync', action: 'projection_refresh' },
+    { type: 'projection_sync', action: 'publication_request' }, { type: 'projection_sync', action: 'publication_withdraw' },
+    { type: 'snapshot_share', action: 'publication_request' }, { type: 'snapshot_unshare', action: 'consent_withdraw' },
+    { type: 'snapshot_unshare', action: 'effect_observe' }, { type: 'snapshot_unshare', action: 'publication_request' },
+    { type: 'snapshot_unshare', action: 'publication_withdraw' }]);
   const p = await project(fresh, A);
   const box = outbox(['projection_sync']);
   const before = fresh.dump();
@@ -411,7 +423,11 @@ test('EF9 at most 25 snapshots per statement: a version declaring 26 references 
   assert.equal(d1.dump(), before);
 });
 
-test('EF10 snapshot_share and snapshot_unshare: in the fixed list, refused by the builder and by the database until their scope exists', async () => {
+test('EF10 snapshot_share and snapshot_unshare: in the fixed list, never built by outbox(), and refused by the database without their publication scope', async () => {
+  // Until 008F.4, 0009's staged rule refused both types outright. 0011 replaced it: a share or unshare is written only by
+  // the publication outbox (coord-effects.js publicationOutbox), from the event that opened or ended its publication;
+  // without that scope (here: a LABELLED producer's event, naming no publication) the database refuses it, by its shape
+  // rule and its scope rule each on its own. coord-publication-rules.test.js covers the scope in full.
   const d1 = await outboxWorld();
   for (const type of ['snapshot_share', 'snapshot_unshare']) {
     assert.ok(EFFECT_TYPES.includes(type));
@@ -420,11 +436,16 @@ test('EF10 snapshot_share and snapshot_unshare: in the fixed list, refused by th
   }
   assert.equal((await syntheticProducer(d1, A)).outcome, 'applied');
   const ev = get(d1, "SELECT * FROM coord_events WHERE action = 'syn_outbox'");
+  const SHAPE = 'coord_effects: a publication or generation field outside';
+  const SCOPE = 'coord_effects: a share or unshare matches its publication';
   for (const type of ['snapshot_share', 'snapshot_unshare']) {
     const row = { id: newId('f'), type, kind: K.owned, created_at: ev.at, create_event: ev.id, state: 'pending', attempts: 0,
       not_before: ev.at, updated_at: ev.at, last_event: ev.id };
-    refusedBy(d1, 'coord_effects: snapshot_share and snapshot_unshare are not available yet', () => insertRow(d1, 'coord_effects', row), type);
+    refusedBy(d1, [SHAPE, SCOPE], () => insertRow(d1, 'coord_effects', row), type);
+    assert.ok(without(d1, 'coord_effects_publication_shape', () => insertRow(d1, 'coord_effects', row)).includes(SCOPE), type);
+    assert.ok(without(d1, 'coord_effects_publication_scope', () => insertRow(d1, 'coord_effects', row)).includes(SHAPE), type);
   }
+  assert.equal(count(d1, 'sqlite_master', "type = 'trigger' AND name = 'coord_effects_staged'"), 0);
 });
 
 // Where the carrier's batch with the outbox `part` stopped: 'post' (the post-condition statement), 'count' (the outbox's

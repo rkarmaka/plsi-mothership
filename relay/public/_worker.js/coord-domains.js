@@ -44,6 +44,14 @@
 //                table 1 to 16 of [a-z0-9] starting with a letter (the kernel writes dom_<kind>_<table>), on the
 //                decision outcomes it records ('accept', 'revise', 'reject'; at least one), record the further fields
 //                it keeps ('subject_id', 'digest', 'outcome'; possibly none). Distinct tables
+//   publication  (008F.4) whether and how an accepted version may be published: 'none' (never), 'listing' (an entry in
+//                the kind's public projection) or 'listing_with_files' (also each counted snapshot shared for reading;
+//                only where artifacts are 'referenced'). Who publishes is not a choice: an identity acting under an
+//                exact effective steward grant covering the project (decided 2026-12-18; authorship, membership and
+//                ownership never publish), and a publication counts the current consent the domain requires
+//   listing      (008F.4) the top-level text fields of a version's content its projection entry shows: 0 to 4 distinct
+//                names of [a-z0-9_] (1 to 32, starting with a letter, never 'artifacts'); none when publication is
+//                'none'. Everything else of the content, every review and every consent detail stays unprojected
 // A communal domain has no owner, so its menus and its consent list never name 'owner'. Each menu is a non-empty list
 // of distinct entries.
 // Nothing else is accepted (exactly(): no SQL, guard, effect, callback, accessor or other field), so a definition can
@@ -67,7 +75,10 @@ const MENUS = Object.freeze({ create: Object.freeze(['any', 'kind_steward']),
   offer: Object.freeze(['owner', 'kind_steward']), remove: Object.freeze(['owner', 'kind_steward']),
   author: Object.freeze(['owner', 'member']) });
 const CHOICES = Object.freeze({ attribution: Object.freeze(['participants', 'none']),
-  artifacts: Object.freeze(['referenced', 'none']), after_rejection: Object.freeze(['allow', 'deny']) });
+  artifacts: Object.freeze(['referenced', 'none']), after_rejection: Object.freeze(['allow', 'deny']),
+  publication: Object.freeze(['none', 'listing', 'listing_with_files']) });
+const MAX_LISTING = 4;
+const LISTED = /^[a-z][a-z0-9_]{0,31}$/;
 // The 008E.3 and 008E.4 lists, each possibly empty, and the bounds of the others. A requirement is a name here; its
 // condition is the kernel's (coord-eligibility.js).
 const LISTS = Object.freeze({ conflicts: Object.freeze(['members', 'former_members']),
@@ -84,7 +95,7 @@ const RECORD = Object.freeze(['table', 'on', 'record']);
 const OUTCOMES = Object.freeze(['accept', 'revise', 'reject']);
 const RECORDED = Object.freeze(['subject_id', 'digest', 'outcome']);
 const FIELDS = Object.freeze(['kind', 'ownership', 'create', 'offer', 'remove', 'author', 'attribution', 'artifacts',
-  'reviews', 'conflicts', 'consent', 'agreements', 'after_rejection', 'requires', 'records']);
+  'reviews', 'conflicts', 'consent', 'agreements', 'after_rejection', 'requires', 'records', 'publication', 'listing']);
 
 // Each menu entry as one SQL condition: the bound caller (@actor_rid) and scope (@scope_kind), and for 'owner' and
 // 'member' the project joined as p. Each yields 0 or 1, never NULL, also when no project row was found.
@@ -134,8 +145,8 @@ function records(x) {
 }
 
 // A frozen, branded domain from its definition: exactly {kind, ownership, create, offer, remove, author, attribution,
-// artifacts, reviews, conflicts, consent, agreements, after_rejection, requires, records}. A TypeError for anything
-// else, at definition, so a malformed domain never reaches an operation.
+// artifacts, reviews, conflicts, consent, agreements, after_rejection, requires, records, publication, listing}. A
+// TypeError for anything else, at definition, so a malformed domain never reaches an operation.
 export function defineDomain(def) {
   if (!exactly(def, FIELDS)) throw new TypeError(`a domain is exactly {${FIELDS.join(', ')}}`);
   const { kind, ownership } = def;
@@ -161,8 +172,17 @@ export function defineDomain(def) {
   if ((agreements.length > 0) !== (lists.consent.length > 0) || agreements.length > MAX_AGREEMENTS) {
     throw new TypeError(`agreements: 1 to ${MAX_AGREEMENTS} when consent names anyone, none otherwise`);
   }
+  const listing = entries(def.listing, (e) => typeof e === 'string' && LISTED.test(e) && e !== 'artifacts',
+    'listing: distinct top-level field names');
+  if (listing.length > MAX_LISTING || (def.publication === 'none' && listing.length)) {
+    throw new TypeError(`listing: at most ${MAX_LISTING} fields, none when publication is 'none'`);
+  }
+  if (def.publication === 'listing_with_files' && def.artifacts !== 'referenced') {
+    throw new TypeError("listing_with_files needs artifacts 'referenced'");
+  }
   const domain = Object.freeze({ kind, ownership, ...menus, attribution: def.attribution, artifacts: def.artifacts,
-    reviews: def.reviews, ...lists, agreements, after_rejection: def.after_rejection, records: records(def.records) });
+    reviews: def.reviews, ...lists, agreements, after_rejection: def.after_rejection, records: records(def.records),
+    publication: def.publication, listing });
   DOMAINS.add(domain);
   return domain;
 }

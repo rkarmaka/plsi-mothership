@@ -64,7 +64,7 @@ test('WR1 a first review: one event, one record tied to it, under the exact gran
     code_id: null, grant_id: gD, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null, project_id: p,
     offer_id: null, membership_id: null, subject_id: null, version_id: v1, digest: digestOf(d1, v1), review_id: w,
     consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'review',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'review', principal: D,
       scope: `kind:${K.owned}`, params: { project_id: p, version_id: v1, digest: digestOf(d1, v1), verdict: 'ok',

@@ -59,7 +59,7 @@ test('PJ1 owner-led: one event and one project, owned by its creator, of the sco
   assert.deepEqual({ ...ev, id: null }, { id: null, at: T0, actor: B, subject: B, kind: K.owned, ...NO_LIFECYCLE,
     project_id: answer.project_id, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
     review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'project_create',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'project_create', principal: B,
       scope: `kind:${K.owned}`, params: {} }) });

@@ -18,8 +18,14 @@
 //   snapshot_missing, snapshot_changed (another digest or size), revision_moved, protection_lost (pin or restriction
 //   gone), integrity_unverifiable (the executor could not establish those properties: fail closed). A transient read
 //   failure records nothing. It never touches a decision, review or other evidence: a verification invalidated stays
-//   as history, and the reference may be verified again (coord-artifacts.js). A source changing after verification is
-//   not a loss: the snapshot is the material.
+//   as history, and the reference may be verified again (coord-artifacts.js) while its version is still the undecided
+//   head; an accepted version's lost verification is never replaced on the old decision (a new version and
+//   adjudication). A source changing after verification is not a loss: the snapshot is the material. (008F.4, F10) In
+//   the same batch, before the verification changes, it ends the live publication that counted it (integrity) and
+//   writes that publication's corrective intent: the kind's next generation and its sync, and an unshare per shared
+//   snapshot (coord-publications.js ending(), coord-effects.js removalOutbox: the one way an executor's change writes
+//   effects; migration 0011 refuses any other, and refuses the invalidation while a live publication counts it). It
+//   never shares, publishes, restores or changes a decision.
 // What the kernel checks and what it trusts. Inside the transaction: the executor's current credential, kind and type;
 // the attempt (current, its own, open); the source still the project's live source; the declared digest and size
 // equal to the executor's and the snapshot's; the snapshot a separate file never used by another verification; the
@@ -29,7 +35,8 @@
 // adapter must be verified on Drive, P8). A verification is evidence of what one executor attested, not a proof the
 // database made. Exact state (§10.1): the exact effect, attempt and verification by immutable id; a stale request never
 // applies to a later state. Replays: answered from the event while the runner's checks hold and the effect or
-// verification is still in the executor's scope; a replay writes nothing. Statements: report 9, invalidation 5.
+// verification is still in the executor's scope; a replay writes nothing. Statements: report 9, invalidation 11 (the
+// generation, the publication's end and the outbox write nothing when no live publication counts the verification).
 import { answered, protectedChange, CURRENT } from './coord-op.js';
 import { parseNonce } from './coord-codes.js';
 import { exactly } from './coord-fields.js';
@@ -37,6 +44,8 @@ import { isId, newId } from './coord-ids.js';
 import { SCHEMA_EXACT } from './coord.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
 import { DRIVE_FILE } from './coord-locators.js';
+import { removalOutbox } from './coord-effects.js';
+import { ending, liveCounting } from './coord-publications.js';
 import { executorCheck, executorRefusal, scopedTo } from './executor-auth.js';
 
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
@@ -197,30 +206,39 @@ export async function reportSnapshot(binding, cred, input) {
 // reason, nonce}, exactly; reason one of INVALIDATIONS. An effect_observe event naming the verification's effect and
 // no attempt. Before any store call: bad_request. Then the runner's refusals, then, in order: verification_not_found
 // (unknown, of another kind, or the caller does not hold artifact_snapshot; also on a replay);
-// verification_invalidated (already invalidated: the first finding stands). External on success: {ok, replay, kind,
-// verification_id, reason}.
+// verification_invalidated (already invalidated: the first finding stands); id_collision. External on success: {ok,
+// replay, kind, verification_id, reason, publication_id}: the publication it ended, or null.
 export async function invalidateVerification(binding, cred, input) {
   if (!exactly(input, FIELDS.invalidate) || !kindOk(input) || !isId('h', input.verification_id)
     || !INVALIDATIONS.includes(input.reason) || parseNonce(input.nonce) === null) return refusal('bad_request');
   const { kind, verification_id: verificationId, reason, nonce } = input;
+  const ends = ending(removalOutbox(), 'integrity');
   const result = await protectedChange(binding, {
     action: 'effect_observe', by: by(cred, kind), nonce,
     params: { verification_id: verificationId, reason },
-    values: { verification_id: verificationId, reason },
+    values: { verification_id: verificationId, reason, ...ends.values },
     from: ['LEFT JOIN coord_artifact_verifications AS h ON h.id = @verification_id AND h.kind = @scope_kind',
       'LEFT JOIN coord_effects AS f ON f.id = h.effect_id'],
-    event: { executor_id: '@actor_xid', effect_id: 'h.effect_id', verification_id: 'h.id' },
+    event: { executor_id: '@actor_xid', effect_id: 'h.effect_id', verification_id: 'h.id',
+      publication_id: liveCounting('verification_id', 'h.id') },
     checks: [{ error: 'verification_not_found', sql: `h.id IS NOT NULL AND ${scopedTo('f')}`, replay: true },
-      { error: 'verification_invalidated', sql: 'h.invalidated_at IS NULL' }],
-    effects: [{ rows: 1, sql: 'UPDATE coord_artifact_verifications SET invalidated_at = ev.at, '
+      { error: 'verification_invalidated', sql: 'h.invalidated_at IS NULL' }, ...ends.checks],
+    effects: [...ends.effects, { rows: 1, sql: 'UPDATE coord_artifact_verifications SET invalidated_at = ev.at, '
       + `invalidate_event = ev.id, invalidation = @reason FROM ${CURRENT} `
       + 'AND coord_artifact_verifications.id = ev.verification_id '
       + 'AND coord_artifact_verifications.invalidated_at IS NULL' }],
-    // Before commit: exactly the named verification, invalidated by this event at its time, for the reason given.
+    // Before commit: exactly the named verification, invalidated by this event at its time, for the reason given; no
+    // live publication counts it; the publication this event names was the one counting it, ended with its intent.
     post: [`(SELECT count(*) FROM coord_artifact_verifications AS h, ${CURRENT} AND h.invalidate_event = ev.id) = 1`,
       `EXISTS (SELECT 1 FROM coord_artifact_verifications AS h, ${CURRENT} AND h.id = @verification_id `
-        + 'AND h.invalidate_event = ev.id AND h.invalidated_at = ev.at AND h.invalidation = @reason)'],
+        + 'AND h.invalidate_event = ev.id AND h.invalidated_at = ev.at AND h.invalidation = @reason)',
+      'NOT EXISTS (SELECT 1 FROM coord_publication_evidence AS pe JOIN coord_publications AS pl '
+        + 'ON pl.request_event = pe.request_event WHERE pe.verification_id = @verification_id AND pl.ended_at IS NULL)',
+      `NOT EXISTS (SELECT 1 FROM ${CURRENT} AND ev.publication_id IS NOT NULL AND NOT EXISTS (SELECT 1 `
+        + 'FROM coord_publication_evidence AS pe JOIN coord_publications AS pl ON pl.request_event = pe.request_event '
+        + 'WHERE pl.id = ev.publication_id AND pe.verification_id = @verification_id))',
+      ...ends.post],
   });
   return answered(result, result.ok ? { replay: result.outcome === 'replayed', kind: result.event.kind,
-    verification_id: result.event.verification_id, reason } : {});
+    verification_id: result.event.verification_id, reason, publication_id: result.event.publication_id } : {});
 }

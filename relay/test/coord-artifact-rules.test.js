@@ -54,11 +54,11 @@ test('AX1 0010 applies after 0009 and records version 10; 0001 to 0009 are unedi
     ['0009_executors_outbox.sql', '010e174aca39e263f107b6a4b322ec4694f4a6c065145f9ffe9debc845a3b9bc']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL(f, MIGRATIONS))).digest('hex'), digest, f);
   }
-  // The latest migration: the whole list and the schema version exactly (earlier migrations' tests pin their prefix).
-  assert.deepEqual(migrations(), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
-    '0004_identity_lifecycle.sql', '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql',
-    '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql', '0010_artifact_verification.sql']);
-  assert.equal(SCHEMA_VERSION, 10);
+  // 0010's place: the first ten migrations (since 008F.4 PM1, coord-publication-rules.test.js, pins the whole list, the version and 0010's bytes).
+  assert.deepEqual(migrations().slice(0, 10), ['0001_coord_schema.sql', '0002_research_identity.sql',
+    '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql', '0005_projects_membership.sql', '0006_project_roles.sql',
+    '0007_subjects_versions.sql', '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql',
+    '0010_artifact_verification.sql']);
   const [v9, v10] = [migrated(9), migrated(10)];
   assert.deepEqual(rows(v10, 'SELECT version FROM coord_schema ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   const added = (type) => named(v10, type).map((r) => r.name).filter((n) => !named(v9, type).some((r) => r.name === n));

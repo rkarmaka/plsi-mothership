@@ -106,7 +106,7 @@ test('DC1 an independent acceptance: one event writes the evidence, then the dec
     code_id: null, grant_id: gA, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null, project_id: p,
     offer_id: null, membership_id: null, subject_id: null, version_id: v1, digest: null, review_id: null, consent_id: null,
     decision_id: k, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'decide',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'decide', principal: A,
       scope: `kind:${K.owned}`, params: { project_id: p, version_id: v1, outcome: 'accept', reason: '', grant_id: gA, rev: 2,
@@ -121,7 +121,10 @@ test('DC1 an independent acceptance: one event writes the evidence, then the dec
   await applied(consentC(d1, B, p, s2.version_id));
   const k2 = (await applied(decideD(d1, F, p, s2.version_id, x.gF))).decision_id;
   assert.equal(get(d1, 'SELECT grant_id FROM coord_decisions WHERE id = ?1', k2).grant_id, x.gF);
-  assert.equal(count(d1, 'sqlite_master', "type = 'table' AND (name LIKE '%publi%' OR name LIKE '%outbox%')"), 0);
+  // (008F.4) The publication tables exist since 0011; a decision writes none of their rows and no effect.
+  for (const t of ['coord_publications', 'coord_publication_evidence', 'coord_projection_generations', 'coord_effects']) {
+    assert.equal(count(d1, t), 0, t);
+  }
 });
 
 test('DC2 acceptance needs the domain\'s number of distinct independent reviewers with a current ok review; a negative review vetoes nothing', async () => {

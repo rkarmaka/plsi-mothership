@@ -34,14 +34,28 @@ export const LIMITS = { install: 10, professional: 30, forward: 200, ack: 60, jo
 // migrations/0010 caps a new version at 25, every review and acceptance binds one verification per reference in one
 // list of at most 25 ids (1 KiB, D11), and an outbox statement draws 25 effect ids. source_unauthorized and
 // snapshot_mismatch (terminal, 008F.3): the source file lies outside the project's authorized source, or the stored
-// snapshot did not read back as the bytes hashed.
+// snapshot did not read back as the bytes hashed. inapplicable and target_missing (terminal, 008F.4): a claimed share
+// no longer applies when its executor checks before the call (its publication ended, its verification invalidated), so
+// no call is made; the snapshot to share or unshare is not found (its integrity is the snapshot executor's to record).
+// publication (008F.4): fresh, the most seconds since the latest intact observation of each verification a new
+// publication counts (24 hours, decided 2026-12-18); migrations/0011 caps it at 24 hours, so a longer one needs a
+// migration. A live publication is not ended by age (decided 2026-12-18): only by a definitive finding. integrity
+// (008F.4, decided 2026-12-18): the reason codes of an 'uncertain' recheck finding, an answer that leaves a snapshot's
+// integrity in doubt without establishing its loss: content_unreadable (its metadata matched, but its content could not
+// be read back in full), metadata_inconsistent (the provider's answers about it disagree), protection_unconfirmed (its
+// protection could not be confirmed, without being found lost). A pure transient failure (timeout, outage, rate limit)
+// records nothing, and a definitive finding is an invalidation (coord-snapshots.js INVALIDATIONS). Policy, not schema:
+// every code keeps migration 0011's format, 1 to 32 of [a-z_].
 export const COORD = Object.freeze({
   ttl: Object.freeze({ enrollment: 7 * DAY, role: 72 * HOUR, bootstrap: 24 * HOUR, offer: 72 * HOUR,
     executor: 90 * DAY }),
   execution: Object.freeze({ lease: 900, attempts: 5, backoff: 60, backoffMax: 6 * HOUR, page: 25,
     retryable: Object.freeze(['provider_unavailable', 'rate_limited', 'source_inaccessible', 'snapshot_write_failed']),
     terminal: Object.freeze(['source_missing', 'not_binary', 'too_large', 'size_mismatch', 'digest_mismatch',
-      'locator_unsupported', 'source_unauthorized', 'snapshot_mismatch']) }),
+      'locator_unsupported', 'source_unauthorized', 'snapshot_mismatch', 'inapplicable', 'target_missing']) }),
+  publication: Object.freeze({ fresh: DAY }),
+  integrity: Object.freeze({ uncertain: Object.freeze(['content_unreadable', 'metadata_inconsistent',
+    'protection_unconfirmed']) }),
   recovery: 15 * 60,
   quota: Object.freeze({ enrollmentPerGrant: 10, rolePerGrant: 10, rolePerTarget: 1, bootstrapPerKind: 3,
     operatorEnrollmentPerKind: 3, projectsPerCreator: 10, executorsPerKind: 10 }),

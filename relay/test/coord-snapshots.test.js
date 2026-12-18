@@ -18,6 +18,7 @@ import { assignS, bytesOf, endS, evidenceFor, folderOf, invalidateX, liveSource,
 import { FakeDrive, snapshotAdapter } from './fake-drive.js';
 import { COORD } from '../public/_worker.js/config.js';
 import { newId } from '../public/_worker.js/coord-ids.js';
+import { APPLICABLE } from '../public/_worker.js/coord-effects.js';
 
 const fileId = (locator) => locator.slice('drive:file/'.length);
 const folderId = (folder) => folder.slice('drive:folder/'.length);
@@ -420,7 +421,8 @@ test('SN9 applicability: a snapshot of a superseded or decided version, or of a 
   // With the claim's applicability forced true (its attempt started), the claim's post-condition alone refuses it: the
   // database does not know applicability.
   const stale2 = staleFrom('d');
-  const FORCED = /CASE WHEN \(CASE f\.type WHEN 'projection_sync' THEN 1 .*? ELSE 0 END\) THEN (\?\d+) END/;
+  // (008F.4 moved the condition to coord-effects.js APPLICABLE: matched by its own text.)
+  const FORCED = new RegExp(`CASE WHEN ${APPLICABLE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} THEN (\\?\\d+) END`);
   assert.match(await stopsAt(d1, (b) => claimX(d1, V, stale2, 0, { binding: b }), (q) => q.replace(FORCED, '($1)'), 6,
     'an attempt for a verified reference'), /coord_assert: a pre-commit invariant failed/);
   assert.equal(verifications(d1, "invalidated_at IS NULL AND artifact = 'a1.csv'").length, 1);
@@ -449,8 +451,8 @@ test('SN10 integrity loss: a snapshot changed, missing, moved, unprotected or un
     assert.equal(ad.check(h), reason);
     const t = sized(d1);
     const out = await applied(invalidateX(d1, V, h.id, reason, { binding: t }));
-    assert.equal(t.seen.count, 5, reason);
-    assert.deepEqual(out, { ok: true, replay: false, kind: K.owned, verification_id: h.id, reason });
+    assert.equal(t.seen.count, 11, reason); // (008F.4) with the publication ending's statements, writing nothing here
+    assert.deepEqual(out, { ok: true, replay: false, kind: K.owned, verification_id: h.id, reason, publication_id: null });
     const after = verifications(d1, `id = '${h.id}'`)[0];
     const ev = get(d1, 'SELECT * FROM coord_events WHERE id = ?1', after.invalidate_event);
     assert.deepEqual([ev.action, ev.actor, ev.executor_id, ev.effect_id, ev.attempt_id, ev.verification_id],
@@ -485,7 +487,7 @@ test('SN10 integrity loss: a snapshot changed, missing, moved, unprotected or un
   assert.notEqual(hs[0].snapshot_ref, hs[1].snapshot_ref);
 });
 
-test('SN11 replays, lost answers and statement counts: report 9, invalidation 5, each undone whole at every statement', async () => {
+test('SN11 replays, lost answers and statement counts: report 9, invalidation 11, each undone whole at every statement', async () => {
   const w = await snapWorld();
   const { d1, V } = w;
   const s = await declare(w, 1);
@@ -506,15 +508,16 @@ test('SN11 replays, lost answers and statement counts: report 9, invalidation 5,
   assert.deepEqual(replay.external, { ok: true, replay: true, kind: K.owned, effect_id: f, attempt_id: a, verification_id: h });
   assert.equal(d1.dump(), before);
   await unchanged(d1, () => snapX(d1, V, f, a, { ...ev, source_revision: 'other' }, { n }), refused('request_reused'));
-  // The invalidation: 5 statements, undone whole at each; its replay writes nothing.
-  for (let at = 1; at < 5; at += 1) {
+  // The invalidation: 11 statements since 008F.4 (the generation, the publication's end and the outbox, writing nothing
+  // here, before the verification), undone whole at each; its replay writes nothing.
+  for (let at = 1; at < 11; at += 1) {
     d1.control.between = (i) => { if (i === at) throw new Error('fail'); };
     try { await unchanged(d1, () => invalidateX(d1, V, h, 'snapshot_missing'), UNKNOWN, undefined, `invalidation at ${at}`); }
     finally { d1.control.between = null; }
   }
-  // The reason recorded is the one reported: a statement writing another is refused by the post-condition alone (4).
+  // The reason recorded is the one reported: a statement writing another is refused by the post-condition alone (10).
   assert.match(await stopsAt(d1, (b) => invalidateX(d1, V, h, 'snapshot_missing', { binding: b }),
-    (q) => q.replace(/invalidation = \?\d+ FROM/, "invalidation = 'protection_lost' FROM"), 4, 'another reason'), /pre-commit invariant/);
+    (q) => q.replace(/invalidation = \?\d+ FROM/, "invalidation = 'protection_lost' FROM"), 10, 'another reason'), /pre-commit invariant/);
   const m = nonce();
   await applied(invalidateX(d1, V, h, 'snapshot_missing', { n: m }));
   const after = d1.dump();
@@ -799,7 +802,8 @@ test('SN15 temporary uncertainty records nothing; a definitive finding invalidat
   const settled = d1.dump();
   // The first executor's identical request again: answered from its event, writing nothing; the replacement untouched.
   const replay = await invalidateX(d1, V, h1.id, 'snapshot_missing', { n: n1 });
-  assert.deepEqual(replay.external, { ok: true, replay: true, kind: K.owned, verification_id: h1.id, reason: 'snapshot_missing' });
+  assert.deepEqual(replay.external, { ok: true, replay: true, kind: K.owned, verification_id: h1.id, reason: 'snapshot_missing',
+    publication_id: null });
   assert.equal(d1.dump(), settled);
   // The second executor's request, made before the replacement and sent after it, names h1: refused (the first finding
   // stands), whatever reason it gives; the replacement untouched.
@@ -813,8 +817,8 @@ test('SN15 temporary uncertainty records nothing; a definitive finding invalidat
   await attempt(w, k);
   const [hk] = verifications(d1, `effect_id = '${k}'`);
   assert.match(await stopsAt(d1, (b) => invalidateX(d1, V, hk.id, 'snapshot_changed', { binding: b }),
-    (q) => q.replace('coord_artifact_verifications.id = ev.verification_id', `coord_artifact_verifications.id = '${r1.id}'`), 2,
-    'aimed at the replacement'), /an invalidation matches an executor's observation of it/);
+    (q) => q.replace('coord_artifact_verifications.id = ev.verification_id', `coord_artifact_verifications.id = '${r1.id}'`), 8,
+    'aimed at the replacement'), /an invalidation matches an executor's observation of it/); // statement 8 since 008F.4
   // Every record as it was: h1 invalidated once, its evidence intact; r1 and hk current; nothing deleted.
   assert.deepEqual(verifications(d1, `id = '${r1.id}'`)[0], r1);
   assert.deepEqual({ ...verifications(d1, `id = '${h1.id}'`)[0], invalidated_at: 0, invalidate_event: 0, invalidation: 0 },

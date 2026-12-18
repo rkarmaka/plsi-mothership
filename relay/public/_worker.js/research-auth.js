@@ -228,3 +228,44 @@ export function actorCheck(cred, scope) {
   CHECKS.add(check);
   return check;
 }
+
+// (008F.4, F14, decided 2026-12-16 and 2026-12-18) Consent withdrawal stays available during a kind restriction and a
+// suspension. withdrawalCheck() is the identity part of a consent withdrawal's guard, and of nothing else: the
+// credential's version is the stored one and the identity is 'active' (restricted in the kind or not) or 'suspended';
+// a permanently revoked identity is never admitted, and an outdated credential never. The runner (coord-op.js) lets it
+// run consent_withdraw alone, so it grants no new consent, no withdrawal for another (the database requires the
+// consenter's own event), no review, decision, role or membership change and no other kind-scoped change, and it
+// recovers no credential. Accepted risk (Phase A §12.1): whoever holds a current credential can withdraw its owner's
+// consent, which only ends publications (the safe direction), is attributed and audited, and is undone by a replacement
+// consent and a new publication. Returns a frozen {sql, values, bind} like actorCheck(); isWithdrawalCheck() recognizes
+// it, isActorCheck() does not. Always kind-scoped.
+const WITHDRAWALS = new WeakSet(); // only withdrawalCheck() adds to it
+export const isWithdrawalCheck = (x) => WITHDRAWALS.has(x);
+const STANDING = 'EXISTS (SELECT 1 FROM coord_identities '
+  + "WHERE rid = @actor_rid AND tv = @actor_tv AND status IN ('active', 'suspended'))";
+
+export function withdrawalCheck(cred, scope) {
+  const { rid, tv } = branded(cred);
+  const kind = scopeKind(scope);
+  if (kind === null) throw new TypeError('a withdrawal acts in a kind');
+  const values = Object.freeze({ actor_rid: rid, actor_tv: tv, actor_kind: kind });
+  const bind = (own) => {
+    if (own === null || typeof own !== 'object' || Object.keys(own).some((k) => k.startsWith('actor_'))) {
+      throw new TypeError('actor_ value names are reserved');
+    }
+    return { ...own, ...values };
+  };
+  const check = Object.freeze({ sql: `(${STANDING})`, values, bind });
+  WITHDRAWALS.add(check);
+  return check;
+}
+
+// Why the withdrawal check fails, as [error, status], or null when it holds: as actorRefusal(), but a suspended or
+// restricted identity passes. The one precedence: an unknown identity or a version above the stored one, a version
+// below it, revoked.
+export function withdrawalRefusal(row, tv) {
+  if (!row || tv > row.tv) return ['unauthorized', 401];
+  if (tv < row.tv) return ['credential_outdated', 401];
+  if (row.status === 'revoked') return STATUS.revoked;
+  return null;
+}

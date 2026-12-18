@@ -75,7 +75,8 @@ test('XO1 a lapsed attempt: after its lease, an observation closes it lapsed and
     assert.equal(t.seen.count, 9);
     const ev = lastEvent(d1, f);
     assert.deepEqual(observation(d1, ev.id), { event: ev.id, effect_id: f, attempt_id: a, executor: Y, result,
-      external_ref: result === 'absent' ? null : 'obj:9', detail: result === 'conflict' ? 'partial' : null, observed_at: ev.at });
+      external_ref: result === 'absent' ? null : 'obj:9', detail: result === 'conflict' ? 'partial' : null, observed_at: ev.at,
+      observed_generation: null });
     assert.deepEqual([attemptOf(d1, a).executor, attemptOf(d1, a).outcome, attemptOf(d1, a).close_event], [X, 'lapsed', ev.id]);
     const e = effectOf(d1, f);
     assert.deepEqual([e.state, e.result, e.attempts, e.attempt, e.last_event], [state, why, 1, a, ev.id], result);

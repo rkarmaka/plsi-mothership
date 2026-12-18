@@ -2643,6 +2643,68 @@ Drive: `test/fake-drive.js` (LABELLED) is a synthetic Drive and the executor-sid
   executor's attestation, and the provider race that repeated checks narrow is closed only by least-privilege access
   at the provider (COORD §4.12, §15).
 
+## Publication, consent exceptions, sharing and projection generations (008F.4)
+
+Migration 0011 (schema version 11; precondition exactly version 10; 0001 to 0010 byte for byte) and five libraries on
+no route: `coord-publications.js`, `coord-generations.js`, `coord-projection.js`, `coord-shares.js`, `coord-rechecks.js`.
+The contract is COORD §4.13; these are implementation notes. Nothing calls Drive or KV: `test/fake-shares.js` and
+`test/fake-kv.js` (LABELLED) are the synthetic providers, and no binding is configured.
+
+- **0011.** Actions `publication_request`, `publication_withdraw`, `projection_refresh`; event column `publication_id`
+  (`l_`); tables `coord_publications`, `coord_publication_evidence`, `coord_projection_generations`,
+  `coord_artifact_rechecks` (STRICT); effect columns `publication_id`, `verification_id`, `generation`; attempt and
+  observation column `observed_generation`; ten producer registrations. Replaced by name: 0008's `coord_consents_open`
+  (F15), 0009's `coord_effects_insert_matches` (share and unshare scope moved to their publication) and
+  `coord_effects_not_by_executor` (the removal-only exception); 0009's `coord_effects_staged` dropped. PM1 pins the
+  objects, PM2 the replaced texts.
+- **Publication.** `requestPublication` (13 statements: generation, superseded end, evidence, publication, outbox) and
+  `withdrawPublication` (9; reason `withdrawn`, `restore`, or `ineligible`: the corrective ending, accepted only while a
+  sealed consenter is not in good standing, `publication_eligible` otherwise) by an exact steward grant covering the
+  project. `ending()` is the generation, end and
+  corrective outbox that `withdrawConsent` and `invalidateVerification` add before their own mutation; `liveCounting()`
+  names the publication on their event. The domain gains `publication` and `listing` (`coord-domains.js`).
+- **Consent.** `withdrawConsent` authenticates with `withdrawalCheck()` (`research-auth.js`; the runner admits it for
+  `consent_withdraw` alone) and is 11 statements, writing nothing extra when no live publication counts the consent;
+  its answer adds `publication_id`. `grantConsent` admits the latest accepted version (`ACCEPTED`, `LATEST_ACCEPTED` in
+  `coord-eligibility.js`).
+- **Effects.** `coord-effects.js` gains `publicationOutbox({opens})` (shares, unshares and the generation's sync, one
+  statement) and `removalOutbox()` (no shares, branded by `coord-op.js` `removalOnly`, the one executor effect
+  statement the runner admits, under `effect_observe`); `APPLICABLE` and `FREE` (claim conditions) moved here from
+  `coord-execution.js`; `ELIGIBLE`, `WAITS` and `REOPENABLE` (final review) make a share of a publication not eligible
+  by standing wait (`publication_ineligible`) and never reopen. `coord-execution.js` now executes all four types,
+  refuses a busy target (`target_busy`), requires a
+  generation's sync to succeed through `reportProjection` (`evidence_required`) and reopens a done share, unshare or
+  sync only while it applies.
+- **Projection.** `refreshProjection` (7), `reportProjection` (7), `observeProjection` (9 or 7) in
+  `coord-generations.js`; `writeProjection` (the relay-side write for the caller's attempt: one batch of reads, a
+  content-addressed document, the pointer unless a later one is there, read back, old documents deleted) and
+  `servedProjection` (the read path's check: the pointer's document, its digest and form, then only the entries exactly
+  equal to the document the database gives now, with `stale`, `complete` and each entry's `latest_accepted_version_id`)
+  in `coord-projection.js`. Both build through `goodStanding()` and `domainEligible()` (`coord-eligibility.js`, final
+  review): a live publication is in the document and served only while currently eligible. Keys `coord:pub:<kind>:doc:<sha256>` and `coord:pub:<kind>:current`; WIRE keys untouched.
+- **Rechecks and shares.** `recheckVerification` (5) records an intact finding and `doubtVerification` (5, final review)
+  an uncertain one, each numbered next and naming the count it read (`rev`); `observedAt()` is the latest intact
+  observation, which a request needs within `COORD.publication.fresh`, and `doubted()` refuses a request while the
+  latest finding is uncertain (`integrity_uncertain`). `shareOrder(binding, domains, cred, input)` is the share or
+  unshare executor's pre-call read; a share applies only if the kind's domain still allows it.
+- **Configuration.** `COORD.publication.fresh` (24 hours, capped by 0011); terminal codes `inapplicable` and
+  `target_missing`; `COORD.integrity.uncertain` (`content_unreadable`, `metadata_inconsistent`,
+  `protection_unconfirmed`).
+- **Tests.** `coord-publications.test.js` (PB1–PB16), `coord-consent-publication.test.js` (CP1–CP11),
+  `coord-shares.test.js` (SH1–SH13), `coord-projection.test.js` (PG1–PG14), `coord-integrity.test.js` (IG1–IG11),
+  `coord-publication-rules.test.js` (PM1–PM9, including the worst-case fanout, serialized competing operations and
+  the database rules behind the guards, each alone). Final review: the supersession sequence (PB13), the corrective
+  ending (PB14), current eligibility at five levels (PB15, PB16), waiting shares and the corrective scenario (SH12,
+  SH13), authoritative serving (PG13, PG14), recorded uncertainty and its rules (IG9, IG10), every other executor
+  effect tried (IG11), the corrective ending behind its guard (PM9).
+  The helper `coord-publication-synthetic.js` (LABELLED) builds accepted versions and runs synthetic executors; the
+  synthetic domains `syn_pub` and `syn_list` are in `coord-synthetic.js` (their kinds registered only by `pubWorld`).
+  Existing tests changed only where 0011 changed behaviour or shape: event pins gain `publication_id`, schema 11 probes,
+  action and migration lists, the D7 withdrawal (CS6), the consent rule's text, the staged share and unshare rules
+  (EF10, XR7, XC4), the claim's applicability text (XC12, SN9), invalidation's 11 statements (SN10, SN11, SN15).
+- **Evidence class.** node:sqlite and Node WebCrypto only; the synthetic providers' behaviour is an assumption (P8,
+  P9). Nothing ran on workerd, deployed D1, Drive or KV; concurrency is serialized transactions only (P2).
+
 ## Limits
 
 Every number lives in `public/_worker.js/config.js`. Rate-limit windows are fixed hours (`rl:<key>`). A request counts

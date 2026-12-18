@@ -55,7 +55,7 @@ const refused = (error) => ({ ok: false, error });
 const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
   project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
   review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
 
 const opEnroll = (d1, input = {}, secret = BS, env = ENV) =>
   issueOperatorEnrollmentCode(d1, env, secret, { kind: KIND_A, nonce: nonce(), ...input });
@@ -232,7 +232,7 @@ test('BI3 issuance refusals change nothing: kind, initialization, bound identity
   states.restrict(d1, C, 'kind_b');
   assert.equal((await opBoot(d1, { rid: C })).internal.outcome, 'applied');
   // The exact schema is checked inside the transaction, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (11)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (12)');
   await unchanged(d1, () => opEnroll(d1, { kind: 'kind_z' }), refused('coord_schema_mismatch'));
 });
 
@@ -558,5 +558,5 @@ test('BZ1 the 008C.2 modules: imports, no logging or network, off every route; B
     ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
       '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql',
       '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql',
-      '0010_artifact_verification.sql']);
+      '0010_artifact_verification.sql', '0011_publications.sql']);
 });

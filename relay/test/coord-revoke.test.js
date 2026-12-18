@@ -200,7 +200,7 @@ test('RV1 self-revocation: one event voids the identity\'s codes and revokes it 
     restriction_id: null, suspension_id: null, gen: 1, tv: 1, voided: 3, project_id: null, offer_id: null, membership_id: null,
     subject_id: null, version_id: null, digest: null,
     review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
   assert.deepEqual(get(d1, 'SELECT action, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'revoke_self',
     fingerprint: await requestFingerprint({ action: 'revoke_self', principal: C, scope: 'identity', params: { tv: 1, gen: 0 } }) });
   assert.deepEqual(get(d1, 'SELECT * FROM coord_identities WHERE rid = ?1', C), { rid: C, handle: 'carol', tv: 1, status: 'revoked',

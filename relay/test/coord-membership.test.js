@@ -48,7 +48,7 @@ const changed = (before, after) => Object.keys(after).filter((t) => JSON.stringi
 const NO_LIFECYCLE = Object.freeze({ role: null, code_id: null, restriction_id: null, suspension_id: null, gen: null, tv: null,
   voided: null, subject_id: null, version_id: null, digest: null,
   review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
 
 // The operations, each with a fresh nonce unless the options name one; an offer expects the current revision unless
 // the options name `rev`: what a client reads before it sends.

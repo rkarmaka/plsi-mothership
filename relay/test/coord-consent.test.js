@@ -60,7 +60,7 @@ test('CS1 a consent: the caller\'s own, to one version, for one purpose under on
     code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
     project_id: p, offer_id: null, membership_id: null, subject_id: null, version_id: v1, digest: digestOf(d1, v1),
     review_id: null, consent_id: c, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
   assert.deepEqual(get(d1, 'SELECT action, key, fingerprint FROM coord_events WHERE id = ?1', ev.id), { action: 'consent_grant',
     key: await requestKey(n), fingerprint: await requestFingerprint({ action: 'consent_grant', principal: B,
       scope: `kind:${K.owned}`, params: { project_id: p, version_id: v1, digest: digestOf(d1, v1), purpose: 'publication',
@@ -152,7 +152,8 @@ test('CS5 withdrawal by exact id; a new consent is a new record; a stale withdra
   const wn = nonce();
   const out = await withdrawC(d1, B, p, c1, { nonce: wn });
   assert.equal(out.internal.outcome, 'applied');
-  assert.deepEqual(out.external, { ok: true, replay: false, kind: K.owned, project_id: p, version_id: v1, consent_id: c1 });
+  assert.deepEqual(out.external, { ok: true, replay: false, kind: K.owned, project_id: p, version_id: v1, consent_id: c1,
+    publication_id: null }); // (008F.4) the publication it ended: none here
   const ev = out.internal.event;
   assert.deepEqual([ev.consent_id, ev.version_id, ev.digest, ev.grant_id], [c1, v1, null, null]);
   assert.deepEqual(consentOf(d1, c1), { id: c1, version_id: v1, rid: B, purpose: 'publication', agreement: AGREEMENT,
@@ -186,24 +187,26 @@ test('CS5 withdrawal by exact id; a new consent is a new record; a stale withdra
   assert.equal(count(d1, 'coord_consents'), 3);
 });
 
-test('CS6 restriction, suspension and revocation: no consent or withdrawal meanwhile (D7, decided 2026-12-16); a lift restores the right', async () => {
+test('CS6 restriction, suspension and revocation: no consent meanwhile (D7); the own exact withdrawal stays available while restricted or suspended (F14, 008F.4), never once revoked', async () => {
+  // Until 008F.4 (D7, decided 2026-12-16) a restricted or suspended consenter could not withdraw either; the F14
+  // exception (decided 2026-12-18) admits that one action. Granting stays refused: coord-consent-publication.test.js
+  // covers the exception's boundary in full (CP2 to CP6).
   const { d1, p, v1 } = await setup();
   const c = (await applied(consentC(d1, B, p, v1))).consent_id;
   states.restrict(d1, B, K.owned);
-  await unchanged(d1, () => withdrawC(d1, B, p, c), refused('identity_restricted'));
-  states.lift(d1, B, K.owned);
-  states.restrict(d1, B, K.shared); // another kind: nothing
-  states.suspend(d1, B);
-  await unchanged(d1, () => withdrawC(d1, B, p, c), refused('identity_suspended'));
-  states.reinstate(d1, B);
   await applied(withdrawC(d1, B, p, c));
-  states.restrict(d1, B, K.owned);
   await unchanged(d1, () => consentC(d1, B, p, v1), refused('identity_restricted'));
   states.lift(d1, B, K.owned);
+  states.restrict(d1, B, K.shared); // another kind: nothing
   const c2 = (await applied(consentC(d1, B, p, v1))).consent_id;
+  states.suspend(d1, B);
+  await applied(withdrawC(d1, B, p, c2));
+  await unchanged(d1, () => consentC(d1, B, p, v1), refused('identity_suspended'));
+  states.reinstate(d1, B);
+  const c3 = (await applied(consentC(d1, B, p, v1))).consent_id;
   states.revoke(d1, B);
-  await unchanged(d1, () => withdrawC(d1, B, p, c2), refused('identity_revoked'));
-  assert.equal(consentOf(d1, c2).withdrawn_at, null); // recorded, and counted at no decision (DC8)
+  await unchanged(d1, () => withdrawC(d1, B, p, c3), refused('identity_revoked'));
+  assert.equal(consentOf(d1, c3).withdrawn_at, null); // recorded, and counted at no decision (DC8)
 });
 
 test('CS7 replays: answered from the event naming their own consent; a replay never re-consents or withdraws another', async () => {
@@ -223,7 +226,8 @@ test('CS7 replays: answered from the event naming their own consent; a replay ne
   assert.deepEqual(replayed.external, { ok: true, replay: true, kind: K.owned, project_id: p, version_id: v1, consent_id: c1 });
   const withdrawn = await withdrawConsent(d1, DOMAINS, await cred(B), { kind: K.owned, project_id: p, consent_id: c1,
     nonce: wn });
-  assert.deepEqual(withdrawn.external, { ok: true, replay: true, kind: K.owned, project_id: p, version_id: v1, consent_id: c1 });
+  assert.deepEqual(withdrawn.external, { ok: true, replay: true, kind: K.owned, project_id: p, version_id: v1, consent_id: c1,
+    publication_id: null });
   assert.deepEqual(tables(d1), before);
   assert.equal(consentOf(d1, c2).withdrawn_at, null);
   for (const over of [{ agreement: OLD_AGREEMENT }, { rev: 1 }, { digest: `sha256:${'0'.repeat(64)}` }]) {
@@ -317,7 +321,8 @@ test('CS11 coord-consent.js: its imports, the one table written, an update only 
   const source = (f) => readFileSync(new URL(f, dir), 'utf8');
   const text = source('coord-consent.js');
   assert.deepEqual([...text.matchAll(/from\s+['"]\.\/([\w.-]+)['"]/g)].map((m) => m[1]).sort(), ['coord-codes.js',
-    'coord-domains.js', 'coord-eligibility.js', 'coord-fields.js', 'coord-ids.js', 'coord-op.js', 'research-auth.js']);
+    'coord-domains.js', 'coord-effects.js', 'coord-eligibility.js', 'coord-fields.js', 'coord-ids.js', 'coord-op.js',
+    'coord-publications.js', 'research-auth.js']); // (008F.4) the ending statements and their outbox
   assert.deepEqual([...new Set([...text.matchAll(/(?:INSERT INTO|UPDATE) (\w+)/g)].map((m) => m[1]))], ['coord_consents']);
   assert.deepEqual([...text.matchAll(/UPDATE coord_consents SET ([^`]*?) FROM/g)].map((m) => m[1]),
     ['withdrawn_at = ev.at, withdraw_event = ev.id']);

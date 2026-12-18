@@ -1063,7 +1063,7 @@ test('IR9 the operator runs suspension and reinstatement only, at identity scope
     code_id: null, grant_id: null, restriction_id: null, suspension_id: null, gen: 1, tv: 1, voided: 0, project_id: null, offer_id: null, membership_id: null,
     subject_id: null, version_id: null, digest: null,
     review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
   assert.equal(get(d1, 'SELECT fingerprint FROM coord_events WHERE id = ?1', ev.id).fingerprint,
     await requestFingerprint({ action: 'suspend', principal: 'operator', scope: 'identity', params: { rid: C, reason: 'test_reason',
       gen: 0 } }));

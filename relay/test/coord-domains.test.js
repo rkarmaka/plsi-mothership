@@ -23,7 +23,7 @@ const ID = (p) => `${p}_${'0'.repeat(32)}`;
 const DIGEST = `sha256:${'0'.repeat(64)}`;
 const valid = () => ({ kind: 'syn_x', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'],
   author: ['owner'], attribution: 'participants', artifacts: 'none', reviews: 1, conflicts: [], consent: ['owner'],
-  agreements: ['syn_x/1'], after_rejection: 'allow', requires: [], records: [] });
+  agreements: ['syn_x/1'], after_rejection: 'allow', requires: [], records: [], publication: 'none', listing: [] });
 const menus = (d) => ({ ...d, create: [...d.create], offer: [...d.offer], remove: [...d.remove], author: [...d.author],
   conflicts: [...d.conflicts], consent: [...d.consent], agreements: [...d.agreements], requires: [...d.requires],
   records: d.records.map((r) => ({ table: r.table, on: [...r.on], record: [...r.record] })) });
@@ -73,7 +73,7 @@ test('DM1 a definition: exactly kind, ownership, four menus, two choices and the
   }
   defineDomain({ kind: 'syn_y', ownership: 'communal', create: ['any'], offer: ['kind_steward'], remove: ['kind_steward'],
     author: ['member'], attribution: 'participants', artifacts: 'referenced', reviews: 2, conflicts: [], consent: [],
-    agreements: [], after_rejection: 'deny', requires: ['participating_creator'], records: [] });
+    agreements: [], after_rejection: 'deny', requires: ['participating_creator'], records: [], publication: 'none', listing: [] });
 });
 
 test('DM2 a definition with SQL, guards, effects, code, another field or a malformed choice is refused at definition', () => {
@@ -229,7 +229,7 @@ test('DM6 neither another registry nor a request can change a kind\'s ownership 
   // guard holds, but 0005's one-policy rule aborts the batch before commit, so it reads as unknown and nothing changes.
   const flipped = registry(defineDomain({ kind: K.owned, ownership: 'communal', create: ['any'], offer: ['kind_steward'],
     remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none', reviews: 1, conflicts: [],
-    consent: [], agreements: [], after_rejection: 'allow', requires: [], records: [] }));
+    consent: [], agreements: [], after_rejection: 'allow', requires: [], records: [], publication: 'none', listing: [] }));
   await unchanged(d1, async () => createProject(d1, flipped, await cred(C), { kind: K.owned, nonce: nonce() }),
     refused('outcome_unknown'));
   // A request names no domain, owner, policy or menu: such a field makes the whole request bad_request, before any store

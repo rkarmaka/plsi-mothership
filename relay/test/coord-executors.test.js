@@ -48,7 +48,7 @@ test('EX1 an effective steward creates an executor: one event, the executor and 
     grant_id: grantOf(d1, A), commitment: null, restriction_id: null, suspension_id: null, gen: null, tv: null, voided: null,
     project_id: null, offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null, review_id: null,
     consent_id: null, decision_id: null, executor_id: xid, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
   assert.deepEqual(get(d1, 'SELECT * FROM coord_executors'), { id: xid, kind: K.owned, name: 'drive-1', tv: 1, types: 2,
     created_by: A, issuer_grant: grantOf(d1, A), created_at: ev.at, expires_at: ev.at + 90 * DAY, create_event: ev.id,
     revoked_at: null, revoke_event: null });
@@ -279,7 +279,8 @@ test('EX10 sources: coord-executors.js imports, no logging, network, clock or co
   assert.deepEqual(imports('coord-executors.js'), ['config.js', 'coord-codes.js', 'coord-effects.js', 'coord-fields.js',
     'coord-ids.js', 'coord-issue.js', 'coord-op.js', 'executor-auth.js', 'research-auth.js']);
   assert.deepEqual(imports('executor-auth.js'), ['coord-keys.js', 'http.js', 'sign.js']);
-  assert.deepEqual(imports('coord-effects.js'), ['coord-ids.js', 'coord-op.js']);
+  // (008F.4 final review) The share applicability at claim reads a publication's current standing.
+  assert.deepEqual(imports('coord-effects.js'), ['coord-eligibility.js', 'coord-ids.js', 'coord-op.js']);
   for (const f of ['coord-executors.js', 'executor-auth.js', 'coord-effects.js']) {
     assert.doesNotMatch(source(f), /console\.|\bfetch\(|RELAY_KV|Date\.now|\bOR\s+(IGNORE|REPLACE)\b|ON\s+CONFLICT|REPLACE\s+INTO/i, f);
     assert.doesNotMatch(source(f), /unixepoch\(\s*[^)\s]|\b(datetime|julianday|strftime)\(/i, f);

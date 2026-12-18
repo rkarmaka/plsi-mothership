@@ -50,7 +50,8 @@ const MSG = {
   tMatch: 'coord_executor_types: written by its executor', tSeal: 'coord_executor_types: no more types',
   pFresh: 'coord_effect_producers: already registered', fFresh: 'coord_effects: id taken, or the event already created',
   fInit: 'coord_effects: a new effect is pending', fMatch: 'coord_effects: a new effect matches a producing event',
-  fExec: 'coord_effects: an executor creates no effect', fStaged: 'coord_effects: snapshot_share and snapshot_unshare',
+  fExec: 'coord_effects: an executor creates no effect', fShape: 'coord_effects: a publication or generation field outside',
+  fScope: 'coord_effects: a share or unshare matches its publication',
   fDecl: 'coord_effects: a snapshot copies one reference', fLoc: 'coord_effects: a locator is drive:file',
   fFixed: 'coord_effects: only the lifecycle fields change', fMove: 'coord_effects: a change is one allowed transition',
   aFresh: 'coord_effect_attempts: id, claim or number taken', aMatch: 'coord_effect_attempts: a new attempt is open',
@@ -190,10 +191,11 @@ test('XR3 the principal partition: an executor acts only in its three actions, l
   accepts(d1, () => xev(d1, X, 'effect_observe', f));
   // An executor as the actor of every other action is refused; with the earlier shape rules dropped, by this rule alone.
   const earlier = ['coord_events_lifecycle_shape', 'coord_events_project_shape', 'coord_events_science_shape',
-    'coord_events_artifact_shape']; // 0010's (008F.3) too: its source actions need a source_id
+    'coord_events_artifact_shape', // 0010's (008F.3) too: its source actions need a source_id
+    'coord_events_publication_shape']; // 0011's (008F.4) too: its publication actions need a publication_id and a grant
   for (const action of actions.filter((x) => !own.includes(x))) {
     refusedBy(d1, [MSG.shape, 'coord_events: a lifecycle field', 'coord_events: a project field', 'coord_events: a scientific field',
-      'coord_events: a source or verification field'],
+      'coord_events: a source or verification field', 'coord_events: a publication field'],
       () => event(d1, { actor: X, action, kind: K.owned }), action);
     assert.ok(without(d1, earlier, () => event(d1, { actor: X, action, kind: K.owned })).includes(MSG.shape), `${action}, alone`);
   }
@@ -415,17 +417,21 @@ test('XR7 effect insertion: pending and fresh, from a registered producer\'s eve
   assert.ok(without(d1, 'coord_effects_declared', put(snap({ locator: null }))).includes(MSG.check), 'the type shape alone');
   accepts(d1, put(sync()));
   refusedBy(d1, MSG.check, put(sync({ project_id: p })), 'a sync names no project');
-  refusedBy(d1, [MSG.check, MSG.fMatch], put(snap({ type: 'publish' })), 'not a type');
-  // An executor's event never creates an effect, even registered.
+  refusedBy(d1, [MSG.check, MSG.fMatch, MSG.fShape], put(snap({ type: 'publish' })), 'not a type'); // 0011's shape rule too
+  // An executor's event never creates an effect, even registered (0011 registers effect_observe for its integrity
+  // ending's removals alone): refused by the executor rule, and on its own also by the generation rule.
   const xe = xev(d1, X, 'effect_observe', newId('f'));
-  registerProducer(d1, 'projection_sync', 'effect_observe');
-  refusedBy(d1, MSG.fExec, put(sync({ create_event: xe.id, last_event: xe.id, created_at: xe.at, not_before: xe.at, updated_at: xe.at })),
-    'an executor\'s event');
-  // Staged types, even registered by a producer in the version's scope.
+  const fromX = put(sync({ create_event: xe.id, last_event: xe.id, created_at: xe.at, not_before: xe.at, updated_at: xe.at }));
+  refusedBy(d1, [MSG.fExec, MSG.fShape], fromX, 'an executor\'s event');
+  assert.ok(without(d1, 'coord_effects_publication_shape', fromX).includes(MSG.fExec), 'the executor rule alone');
+  // Shares and unshares without their publication scope, even registered by a producer in the version's scope (0009's
+  // staged refusal until 008F.4; since 0011 the shape and scope rules, each on its own).
   registerProducer(d1, 'snapshot_share', 'artifact_verify'); // the action of the producing event se (008F.3)
   registerProducer(d1, 'snapshot_unshare', 'artifact_verify');
   for (const type of ['snapshot_share', 'snapshot_unshare']) {
-    refusedBy(d1, MSG.fStaged, put(snap({ type, locator: null, expected_sha256: null, expected_bytes: null, media_type: null })), type);
+    const bare = put(snap({ type, locator: null, expected_sha256: null, expected_bytes: null, media_type: null }));
+    refusedBy(d1, [MSG.fShape, MSG.fScope], bare, type);
+    assert.ok(without(d1, 'coord_effects_publication_shape', bare).includes(MSG.fScope), `${type}: the scope rule alone`);
   }
   // One effect per type and target per event, and a taken id, in every insertion form.
   insertRow(d1, 'coord_effects', snap());
@@ -643,19 +649,21 @@ test('XR11 foreign keys keep an executor out of every scientific and administrat
       if (['coord_identities', 'coord_executors'].includes(k.table)) fks.push(`${name}.${k.from}>${k.table}`);
     }
   }
-  // Seventeen actor-bearing columns of 0002 to 0008 reference research identities, and 0010's source assigner (008F.3);
-  // only 0009's execution records and 0010's verifications reference executors, and an executor's creator is a research
-  // identity.
-  const EXECUTION = /coord_(executors|executor_types|effect_attempts|effect_observations|artifact_verifications)\./;
+  // Seventeen actor-bearing columns of 0002 to 0008 reference research identities, and 0010's source assigner (008F.3)
+  // and 0011's publication requester (008F.4); only 0009's execution records, 0010's verifications and 0011's rechecks
+  // reference executors, and an executor's creator is a research identity.
+  const EXECUTION = /coord_(executors|executor_types|effect_attempts|effect_observations|artifact_verifications|artifact_rechecks)\./;
   assert.deepEqual(fks.filter((x) => !EXECUTION.test(x)), ['coord_artifact_sources.assigned_by>coord_identities',
     'coord_codes.rid>coord_identities', 'coord_consents.rid>coord_identities', 'coord_decisions.decider>coord_identities',
     'coord_kind_init.rid>coord_identities', 'coord_kind_restrictions.rid>coord_identities', 'coord_member_offers.issuer>coord_identities',
     'coord_member_offers.rid>coord_identities', 'coord_memberships.rid>coord_identities', 'coord_project_roles.rid>coord_identities',
-    'coord_projects.created_by>coord_identities', 'coord_projects.owner>coord_identities', 'coord_reviews.reviewer>coord_identities',
+    'coord_projects.created_by>coord_identities', 'coord_projects.owner>coord_identities',
+    'coord_publications.requested_by>coord_identities', 'coord_reviews.reviewer>coord_identities',
     'coord_roles.rid>coord_identities', 'coord_subjects.created_by>coord_identities', 'coord_suspensions.rid>coord_identities',
     'coord_version_contributors.rid>coord_identities', 'coord_versions.created_by>coord_identities']);
   assert.deepEqual(fks.filter((x) => EXECUTION.test(x)),
-    ['coord_artifact_verifications.executor>coord_executors', 'coord_effect_attempts.executor>coord_executors', 'coord_effect_observations.executor>coord_executors',
+    ['coord_artifact_rechecks.executor>coord_executors', 'coord_artifact_verifications.executor>coord_executors',
+      'coord_effect_attempts.executor>coord_executors', 'coord_effect_observations.executor>coord_executors',
       'coord_executor_types.executor>coord_executors', 'coord_executors.created_by>coord_identities']);
   assert.equal(get(d1, 'PRAGMA foreign_keys').foreign_keys, 1);
   // Directly: with a table's own rules dropped, its foreign key alone refuses the executor where a research id passes.

@@ -41,7 +41,7 @@ const NO_LIFECYCLE = Object.freeze({ restriction_id: null, suspension_id: null, 
 // The fields of a membership and (008E.2) of a scientific record, which no project role event carries.
 const NO_MEMBERSHIP = Object.freeze({ offer_id: null, membership_id: null, subject_id: null, version_id: null, digest: null,
   review_id: null, consent_id: null, decision_id: null, executor_id: null, effect_id: null, attempt_id: null, source_id: null,
-    verification_id: null });
+    verification_id: null, publication_id: null });
 
 const project = async (d1, by, kind = K.owned) => (await applied(createProject(d1, DOMAINS, await cred(by), { kind,
   nonce: nonce() }))).project_id;
@@ -613,7 +613,8 @@ test('PR10 membership and ownership confer no project role and a project role ne
   states.initKind(d1, 'syn_commons', A);
   const COMMONS = defineDomain({ kind: 'syn_commons', ownership: 'communal', create: ['any'], offer: ['kind_steward'],
     remove: ['kind_steward'], author: ['member'], attribution: 'none', artifacts: 'none', reviews: 1, conflicts: [],
-    consent: [], agreements: [], after_rejection: 'allow', requires: [], records: [] });
+    consent: [], agreements: [], after_rejection: 'allow', requires: [], records: [], publication: 'none',
+    listing: [] });
   const reg = registry(OWNED, OPEN, SHARED, COMMONS);
   const q = (await applied(createProject(d1, reg, await cred(G), { kind: 'syn_commons', nonce: nonce() }))).project_id;
   assert.deepEqual(get(d1, 'SELECT owner, created_by FROM coord_projects WHERE id = ?1', q), { owner: null, created_by: G });

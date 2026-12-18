@@ -54,6 +54,7 @@ function without(db, trigger, change) {
   db.raw.exec('SAVEPOINT without');
   try { db.raw.exec(`DROP TRIGGER ${trigger}`); return outcome(db, change); } finally { db.raw.exec('ROLLBACK TO without; RELEASE without'); assert.ok(sql); }
 }
+// nOpen: 0011's replacement of the consent rule (F15); 0008's text said 'only to the undecided head'.
 const MSG = {
   shape: 'coord_events: a scientific field or actor outside its action', project: 'coord_events: a project field or actor',
   fresh: 'coord_events: a review, consent or decision already recorded',
@@ -63,7 +64,7 @@ const MSG = {
   wFixed: 'coord_reviews: never changed', wDelete: 'coord_reviews: never deleted',
   wCap: 'coord_reviews: at most 25 current reviews',
   nFresh: 'coord_consents: id or event already used', nMatch: 'coord_consents: a new consent is live and matches',
-  nOpen: 'coord_consents: consent is given only to the undecided head', nPart: 'coord_consents: the consenter is the owner',
+  nOpen: 'coord_consents: consent is given to the undecided head', nPart: 'coord_consents: the consenter is the owner',
   nFixed: 'coord_consents: only the withdrawal fields change', nOnce: 'coord_consents: an update withdraws a live consent',
   nWMatch: 'coord_consents: a withdrawal matches', nDelete: 'coord_consents: never deleted',
   xFresh: 'coord_decision_evidence: already counted', xSeal: 'coord_decision_evidence: written by a decision event before',
@@ -465,7 +466,8 @@ test('DX6 consents: the consenter\'s own, live when given, by a participant, to 
   refusedBy(d1, MSG.fresh, () => wEv(), 'a second withdrawal event');
   refusedBy(d1, [MSG.nOnce, MSG.nWMatch], () => d1.raw.exec('UPDATE coord_consents SET withdrawn_at = NULL, withdraw_event = NULL'), 'revived');
   refusedBy(d1, MSG.nDelete, () => d1.raw.exec('DELETE FROM coord_consents'), 'delete');
-  // A later consent is a new record; only the undecided head takes one.
+  // A later consent is a new record; only the undecided head takes one (and, since 0011, the latest accepted version, for
+  // publication: coord-consent-publication.test.js CP8, CP9).
   accepts(d1, () => insertRow(d1, 'coord_consents', consentFrom(cEvent(d1, p, v1, B))), 'a new consent after the withdrawal');
   const v2 = (await applied(versionS(d1, B, p, o, v1, doc({ title: 'v2' })))).version_id;
   refusedBy(d1, MSG.nOpen, () => insertRow(d1, 'coord_consents', consentFrom(cEvent(d1, p, v1, B))), 'superseded');

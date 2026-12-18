@@ -1,7 +1,8 @@
 // Scientific eligibility (contracts/COORD.md §4.8, §4.9, §10.1; 008E.3, 008E.4; 008E Phase A D-E10 to D-E13): the SQL
 // conditions that decide, inside a protected change's own transaction, who may review, consent and decide, which
 // reviews and consents a decision counts, and what a domain further requires of a decision. Shared by coord-reviews.js,
-// coord-consent.js and coord-decisions.js; no route uses it.
+// coord-consent.js and coord-decisions.js, and (008F.4) by the publication modules for a publication's current
+// eligibility; no route uses it.
 // Each condition reads the joined project p and version v of the operation (a version of a subject of p) and bound
 // names, except a requirement's post-condition, which reads the stored decision; each yields 0 or 1, never NULL.
 // Nothing read before the batch decides anything.
@@ -33,6 +34,12 @@ export const versionOf = (version) => `LEFT JOIN coord_versions AS v ON v.id = $
 // v is the head of its subject, and v has no decision yet.
 export const HEAD = 'NOT EXISTS (SELECT 1 FROM coord_versions AS hl WHERE hl.subject_id = v.subject_id AND hl.n > v.n)';
 export const UNDECIDED = 'NOT EXISTS (SELECT 1 FROM coord_decisions AS hd WHERE hd.version_id = v.id)';
+// (008F.4) v has an 'accept' decision; no later version of v's subject has one (Phase A P2): v is the subject's latest
+// accepted version, the one a replacement consent (F15) or a publication may name. An undecided, revised or rejected
+// successor does not change it.
+export const ACCEPTED = "EXISTS (SELECT 1 FROM coord_decisions AS ac WHERE ac.version_id = v.id AND ac.outcome = 'accept')";
+export const LATEST_ACCEPTED = 'NOT EXISTS (SELECT 1 FROM coord_versions AS lv JOIN coord_decisions AS ld '
+  + "ON ld.version_id = lv.id AND ld.outcome = 'accept' WHERE lv.subject_id = v.subject_id AND lv.n > v.n)";
 
 // The named list (bound JSON of ids) equals the set a SELECT of ids gives now: as many, and each named one among them
 // (both distinct).
@@ -103,6 +110,30 @@ export const counted = (domain) => 'SELECT n.id AS id, n.rid AS rid FROM coord_c
   + "WHERE n.version_id = v.id AND n.withdrawn_at IS NULL AND n.purpose = 'publication' "
   + "AND n.agreement IN (SELECT value FROM json_each(@agreements)) AND ni.status = 'active' "
   + `AND NOT ${restrictedIn('n.rid', '@scope_kind')} AND ${required(domain, 'n.rid')}`;
+
+// (008F.4 final review, decided 2026-12-18) A live publication's current eligibility, which its historical
+// authorization never establishes by itself: the record stays live until an ending event, while serving, the projection
+// and share execution follow these, now. SQL over the publication row alias `l`.
+// goodStanding: every consenter it sealed is active (neither suspended nor revoked) and unrestricted in its kind. The
+// database restates it (migration 0011: a share's attempt and reopening, the 'ineligible' ending).
+export const goodStanding = (l) => 'NOT EXISTS (SELECT 1 FROM coord_publication_evidence AS ge '
+  + 'JOIN coord_consents AS gc ON gc.id = ge.consent_id JOIN coord_identities AS gi ON gi.rid = gc.rid '
+  + `WHERE ge.request_event = ${expr(`${l}.request_event`)} AND (gi.status <> 'active' `
+  + `OR ${restrictedIn('gc.rid', `${l}.kind`)}))`;
+// domainEligible: under the kind's domain now (configuration, which the database cannot see), it still publishes this
+// way (its `publication` is the publication's exposure), still accepts every agreement text the sealed consents were
+// given under (@agreements, its list as bound JSON), and every identity whose consent it requires now sealed one.
+export const domainEligible = (domain, l) => {
+  const need = { owner: `SELECT dp.owner AS rid FROM coord_projects AS dp WHERE dp.id = ${expr(`${l}.project_id`)} `
+    + 'AND dp.owner IS NOT NULL',
+  contributors: `SELECT dk.rid AS rid FROM coord_version_contributors AS dk WHERE dk.version_id = ${l}.version_id` };
+  const sealed = `FROM coord_publication_evidence AS de JOIN coord_consents AS dc ON dc.id = de.consent_id `
+    + `WHERE de.request_event = ${l}.request_event`;
+  return `(${l}.exposure = '${domain.publication}' AND NOT EXISTS (SELECT 1 ${sealed} AND dc.agreement NOT IN `
+    + '(SELECT value FROM json_each(@agreements)))'
+    + (domain.consent.length ? ` AND NOT EXISTS (SELECT 1 FROM (${domain.consent.map((c) => need[c]).join(' UNION ')}) `
+      + `AS dn WHERE NOT EXISTS (SELECT 1 ${sealed} AND dc.rid = dn.rid))` : '') + ')';
+};
 
 // Expected state (§10.1), counts that only rise, never times. The moderation revision of a version: its review
 // records (first reviews, supersessions, withdrawals), consents and consent withdrawals. The consent revision of

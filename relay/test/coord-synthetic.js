@@ -55,7 +55,7 @@ export const AGREEMENT = 'syn_publication/2';
 export const OLD_AGREEMENT = 'syn_publication/1';
 // 008E.4: these four keep the behaviour they had (a successor may follow a rejection; no further requirement; no
 // domain record), each stated explicitly.
-const PLAIN = Object.freeze({ after_rejection: 'allow', requires: [], records: [] });
+const PLAIN = Object.freeze({ after_rejection: 'allow', requires: [], records: [], publication: 'none', listing: [] });
 export const OWNED = defineDomain({ kind: 'syn_owned', ownership: 'owner_led', create: ['any'], offer: ['owner'],
   remove: ['owner', 'kind_steward'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'referenced',
   reviews: 1, conflicts: ['members', 'former_members'], consent: ['owner'], agreements: [AGREEMENT, OLD_AGREEMENT],
@@ -85,12 +85,13 @@ export const LAB = defineDomain({ kind: 'syn_lab', ownership: 'owner_led', creat
   conflicts: ['members', 'former_members'], consent: ['owner', 'contributors'], agreements: ['syn_lab/1'],
   after_rejection: 'deny', requires: ['assigned_decider'], records: [
     { table: 'accepted', on: ['accept'], record: ['subject_id', 'digest'] },
-    { table: 'outcomes', on: ['accept', 'revise', 'reject'], record: ['outcome'] }] });
+    { table: 'outcomes', on: ['accept', 'revise', 'reject'], record: ['outcome'] }], publication: 'none', listing: [] });
 export const COLLECTIVE = defineDomain({ kind: 'syn_collective', ownership: 'communal', create: ['kind_steward'],
   offer: ['kind_steward'], remove: ['kind_steward'], author: ['member'], attribution: 'participants', artifacts: 'none',
   reviews: 2, conflicts: [], consent: ['contributors'], agreements: ['syn_collective/1'], after_rejection: 'allow',
   requires: ['participating_creator'],
-  records: [{ table: 'ledger', on: ['accept', 'revise', 'reject'], record: ['subject_id', 'outcome'] }] });
+  records: [{ table: 'ledger', on: ['accept', 'revise', 'reject'], record: ['subject_id', 'outcome'] }],
+  publication: 'none', listing: [] });
 // Their record tables: test fixtures only, as a domain's own reviewed migration would create them. Deliberately without
 // uniqueness, immutability or other rules of their own, so the kernel's assertions and post-conditions are what the
 // tests exercise.
@@ -100,9 +101,22 @@ export const DOMAIN_TABLES = 'CREATE TABLE dom_syn_lab_accepted (decide_event TE
   + 'version_id TEXT NOT NULL, outcome TEXT NOT NULL); '
   + 'CREATE TABLE dom_syn_collective_ledger (decide_event TEXT NOT NULL, decision_id TEXT NOT NULL, '
   + 'project_id TEXT NOT NULL, version_id TEXT NOT NULL, subject_id TEXT NOT NULL, outcome TEXT NOT NULL);';
-export const DOMAINS = registry(OWNED, OPEN, SHARED, NEW, LAB, COLLECTIVE);
+// 008F.4 publication domains (synthetic; their kinds are registered only by coord-publication-synthetic.js pubWorld):
+//   syn_pub   owner-led, artifacts referenced, the owner's and every contributor's consent under either of two texts,
+//             one review, published as a listing with files (each counted snapshot shared), listing title and summary
+//   syn_list  owner-led, no artifacts, the owner's consent, published as a listing only, listing title
+export const PUB = defineDomain({ kind: 'syn_pub', ownership: 'owner_led', create: ['any'], offer: ['owner'],
+  remove: ['owner', 'kind_steward'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'referenced',
+  reviews: 1, conflicts: ['members', 'former_members'], consent: ['owner', 'contributors'],
+  agreements: ['syn_pub/2', 'syn_pub/1'], after_rejection: 'allow', requires: [], records: [],
+  publication: 'listing_with_files', listing: ['title', 'summary'] });
+export const LIST = defineDomain({ kind: 'syn_list', ownership: 'owner_led', create: ['any'], offer: ['owner'],
+  remove: ['owner'], author: ['owner', 'member'], attribution: 'participants', artifacts: 'none', reviews: 1,
+  conflicts: ['members'], consent: ['owner'], agreements: ['syn_list/1'], after_rejection: 'allow', requires: [],
+  records: [], publication: 'listing', listing: ['title'] });
+export const DOMAINS = registry(OWNED, OPEN, SHARED, NEW, LAB, COLLECTIVE, PUB, LIST);
 export const K = Object.freeze({ owned: 'syn_owned', open: 'syn_open', shared: 'syn_shared', fresh: 'syn_new',
-  bare: 'syn_bare', lab: 'syn_lab', collective: 'syn_collective' });
+  bare: 'syn_bare', lab: 'syn_lab', collective: 'syn_collective', pub: 'syn_pub', list: 'syn_list' });
 
 // Identities: A steward of syn_owned, syn_shared and syn_bare; S steward of syn_open; the others start with no role.
 export const [A, S, B, C, D, E, F, G] = ['a', 's', 'b', 'c', 'd', 'e', 'f', 'g'].map(rid);
@@ -130,7 +144,7 @@ export const applied = async (promise) => {
   return out.external;
 };
 
-async function initialize(d1, kind, r) {
+export async function initialize(d1, kind, r) {
   const b = await issueBootstrapCode(d1, ENV, BS, { kind, rid: r, nonce: nonce() });
   const out = await redeemBootstrapCode(d1, await cred(r), { kind, code: b.external.code, nonce: nonce() });
   assert.equal(out.internal.outcome, 'applied');
