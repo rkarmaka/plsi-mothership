@@ -96,7 +96,7 @@ export async function createExecutor(binding, env, cred, input) {
     from: [STEWARD],
     event: { executor_id: '@new_xid', grant_id: 'issuer.grant_id', role: "'steward'" },
     checks: [IS_STEWARD,
-      { error: 'executor_quota', sql: `${ACTIVE} < @quota` },
+      { error: 'executor_quota', sql: `${ACTIVE} < @quota`, lower: true },
       { error: 'name_taken',
         sql: 'NOT EXISTS (SELECT 1 FROM coord_executors WHERE kind = @scope_kind AND name = @name)' },
       { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_executors WHERE id = @new_xid) '

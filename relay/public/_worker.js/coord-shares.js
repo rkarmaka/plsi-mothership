@@ -23,14 +23,24 @@
 //   narrows the race; the provider call can still land after the publication changes, which the exclusion and the
 //   corrective unshare cover.
 // - Standing (decided 2026-12-18): a share of a live publication whose sealed consenter is restricted, suspended or
-//   revoked waits at its claim (coord-effects.js WAITS). A standing change during a claimed share's lease is treated
-//   like one just after it completed: the share lands, serving leaves the publication out, and a steward's corrective
-//   'ineligible' ending (coord-publications.js) writes its unshare.
+//   revoked waits at its claim (coord-effects.js WAITS), and since 009B so does one whose integrity is in doubt.
+// - Current eligibility before the call (009B: integrity at the final review, 2026-12-18; standing by the final
+//   authorization, 2026-12-19, superseding 008F.4's in-lease rule for calls not yet started): a claim or a running
+//   lease never overrides current eligibility. A share that still applies but whose publication is not currently
+//   eligible by that same wait (coord-effects.js ELIGIBLE: standing and integrity) is refused here
+//   (publication_ineligible) however early it was claimed, so no call starts; the executor sends no report, and the
+//   attempt is resolved as any attempt without a call is: an observation once its lease has ended (absent: pending
+//   after the backoff, its claim then waiting while the ineligibility stands). Temporary ineligibility ends nothing:
+//   restored while the publication is live, the share runs under its own authorization; a revocation waits for a
+//   steward's corrective 'ineligible' ending (coord-publications.js), which cancels it. An ending or the domain
+//   outranks the wait (not applicable: 'inapplicable', terminal). A call already under way when eligibility is lost
+//   may still land; it is recorded as it happened, serving leaves the publication out, and the corrective ending
+//   writes its unshare. This read narrows the race and cannot remove it.
 import { SCHEMA_EXACT } from './coord.js';
 import { answered } from './coord-op.js';
 import { exactly } from './coord-fields.js';
 import { isId } from './coord-ids.js';
-import { APPLICABLE } from './coord-effects.js';
+import { APPLICABLE, ELIGIBLE } from './coord-effects.js';
 import { domainFor } from './coord-domains.js';
 import { domainEligible } from './coord-eligibility.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
@@ -41,10 +51,11 @@ const refusal = (error) => answered({ ok: false, outcome: 'refused', error });
 
 // The caller's own current open attempt of a share or unshare in its scope, within its lease. domains: a registry
 // (coord-domains.js). cred: from executorCredential(). input: {kind, effect_id, attempt_id}, exactly. Refusals:
-// bad_request, kind_unsupported (before the store), coord_schema_mismatch, the executor credential's, attempt_not_held.
-// External on success: {ok, kind, effect_id, attempt_id, type, expires_at, snapshot, publication_id, verification_id,
-// applicable}: for a share, applicable only if its domain allows it now. One batch of two reads; it must read the
-// primary database (COORD §15, P1).
+// bad_request, kind_unsupported (before the store), coord_schema_mismatch, the executor credential's, attempt_not_held,
+// publication_ineligible (a share that applies, its publication not currently eligible by standing or integrity: no
+// call, no report). External on success: {ok, kind, effect_id, attempt_id, type, expires_at, snapshot, publication_id,
+// verification_id, applicable}: for a share, applicable only if its domain allows it now. One batch of two reads; it
+// must read the primary database (COORD §15, P1).
 export async function shareOrder(binding, domains, cred, input) {
   if (!exactly(input, ['kind', 'effect_id', 'attempt_id']) || typeof input.kind !== 'string' || !KIND.test(input.kind)
     || !isId('f', input.effect_id) || !isId('a', input.attempt_id)) return refusal('bad_request');
@@ -59,7 +70,8 @@ export async function shareOrder(binding, domains, cred, input) {
   const auth = `SELECT ${SCHEMA_EXACT} AS schema_ok, x.tv, x.kind, x.revoked_at IS NOT NULL AS revoked, `
     + `x.expires_at <= clock.now AS expired FROM ${clock} LEFT JOIN coord_executors AS x ON x.id = @actor_xid`;
   const row = `SELECT f.type, f.locator, f.publication_id, f.verification_id, a.expires_at, ${APPLICABLE} `
-    + `AND (f.type <> 'snapshot_share' OR ${domainEligible(domain, 'dl')}) AS applicable `
+    + `AND (f.type <> 'snapshot_share' OR ${domainEligible(domain, 'dl')}) AS applicable, `
+    + `${ELIGIBLE} AS eligible `
     + `FROM ${clock} JOIN coord_effects AS f ON f.id = @effect_id AND f.kind = @actor_kind `
     + "AND f.type IN ('snapshot_share', 'snapshot_unshare') AND f.state = 'claimed' AND f.attempt = @attempt_id "
     + 'JOIN coord_effect_attempts AS a ON a.id = f.attempt AND a.executor = @actor_xid AND a.outcome IS NULL '
@@ -81,6 +93,7 @@ export async function shareOrder(binding, domains, cred, input) {
   if (why) return refusal(why[0]);
   if (found.length !== 1) return refusal('attempt_not_held');
   const [r] = found;
+  if (r.type === 'snapshot_share' && r.applicable === 1 && r.eligible !== 1) return refusal('publication_ineligible');
   return answered({ ok: true, outcome: 'read' }, { kind: input.kind, effect_id: input.effect_id,
     attempt_id: input.attempt_id, type: r.type, expires_at: r.expires_at, snapshot: r.locator,
     publication_id: r.publication_id, verification_id: r.verification_id, applicable: r.applicable === 1 });

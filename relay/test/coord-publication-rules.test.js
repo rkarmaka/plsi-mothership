@@ -44,12 +44,12 @@ test('PM1 0011 applies after 0010 and records version 11; 0001 to 0010 are unedi
     ['0010_artifact_verification.sql', '03d1183136b2754a362b803596ef8d9a91c7125cc61392e52430f7ac188ec981']]) {
     assert.equal(createHash('sha256').update(readFileSync(new URL(f, MIGRATIONS))).digest('hex'), digest, f);
   }
-  // The latest migration: the whole list and the schema version exactly (earlier migrations' tests pin their prefix).
-  assert.deepEqual(migrations(), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
+  // Its prefix of the list (009B: 0012 is the latest; coord-audit-rules.test.js AC1 pins the whole list and version).
+  assert.deepEqual(migrations().slice(0, 11), ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql',
     '0004_identity_lifecycle.sql', '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql',
     '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql', '0010_artifact_verification.sql',
     '0011_publications.sql']);
-  assert.equal(SCHEMA_VERSION, 11);
+  assert.ok(SCHEMA_VERSION >= 11);
   const [v10, v11] = [migrated(10), migrated(11)];
   assert.deepEqual(rows(v11, 'SELECT version FROM coord_schema ORDER BY version').map((r) => r.version),
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
@@ -415,4 +415,62 @@ test('PM9 the corrective ending behind its guard: a raw \'ineligible\' end of an
   const out = await withdrawP(d1, l, { kind: K.list, reason: 'ineligible', binding: rewriting(d1, loose) });
   assert.equal(out.internal.outcome, 'applied', JSON.stringify(out.external));
   assert.equal(publicationOf(d1, l).end_reason, 'ineligible');
+});
+
+// (009B; 009A finding M2) A supersession ending is tied to the request that writes it: a raw UPDATE, or an UPDATE OR
+// REPLACE whose REPLACE resolution would delete the row the request really superseded (no DELETE trigger fires), is
+// refused when it reuses a request event that already opened a publication or already ended another.
+test('PM10 a raw supersession end reusing another request\'s event is refused: neither a plain UPDATE nor an UPDATE OR REPLACE that would delete the publication it really superseded', async () => {
+  const syn = await import('./coord-synthetic.js');
+  const ps = await import('./coord-publication-synthetic.js');
+  const d1 = await ps.pubWorld();
+  const p = await syn.project(d1, syn.B, syn.K.list);
+  const acceptList = async ({ o = null, parent = null, title }) => {
+    const content = syn.doc({ title });
+    const out = parent ? await syn.applied(syn.versionS(d1, syn.B, p, o, parent, content, { kind: syn.K.list }))
+      : await syn.applied(syn.subjectS(d1, syn.B, p, content, { kind: syn.K.list }));
+    const v = out.version_id;
+    await syn.applied(syn.reviewR(d1, syn.D, p, v, d1.reviewer.list, { kind: syn.K.list }));
+    await syn.applied(syn.consentC(d1, syn.B, p, v, { kind: syn.K.list, agreement: 'syn_list/1' }));
+    const k = (await syn.applied(syn.decideD(d1, syn.A, p, v, d1.grants.list, { kind: syn.K.list }))).decision_id;
+    return { p, o: o ?? out.subject_id, v, k };
+  };
+  const pub = async (s) => (await syn.applied(ps.publishP(d1, s, { kind: syn.K.list }))).publication_id;
+  const row = (l) => syn.get(d1, 'SELECT * FROM coord_publications WHERE id = ?1', l);
+  const x1 = await acceptList({ title: 'x v1' });
+  const lx = await pub(x1);
+  const s1 = await acceptList({ title: 's v1' });
+  const lold = await pub(s1);
+  const s2 = await acceptList({ o: s1.o, parent: s1.v, title: 's v2' });
+  const lnew = await pub(s2);
+  await acceptList({ o: x1.o, parent: x1.v, title: 'x v2' }); // x has a later accepted version
+  const n = row(lnew);
+  assert.equal(row(lold).end_event, n.request_event);
+  const end = (verb) => () => d1.raw.prepare(`${verb} coord_publications SET ended_at = ?1, end_event = ?2, `
+    + "end_reason = 'superseded', closed_gen = ?3 WHERE id = ?4").run(n.opened_at, n.request_event, n.opened_gen, lx);
+  const before = d1.dump();
+  refusedBy(d1, 'an end matches', end('UPDATE OR REPLACE'), 'UPDATE OR REPLACE');
+  refusedBy(d1, 'an end matches', end('UPDATE'), 'UPDATE');
+  assert.equal(d1.dump(), before);
+  assert.ok(row(lold), 'the superseded publication is kept');
+  assert.equal(row(lx).ended_at, null);
+});
+
+// (009B; decided 2026-12-18) A publication seals at least one consent: the database rule alone (every other insert rule
+// of coord_publications dropped) refuses a publication counting none, and admits the same row counting one.
+test('PM11 a publication sealing no consent is refused by its database rule alone', async () => {
+  const syn = await import('./coord-synthetic.js');
+  const ps = await import('./coord-publication-synthetic.js');
+  const d1 = await ps.pubWorld();
+  const s = await ps.accepted(d1, { kind: syn.K.list });
+  const l = (await syn.applied(ps.publishP(d1, s, { kind: syn.K.list }))).publication_id;
+  await syn.applied(ps.withdrawP(d1, l, { kind: syn.K.list }));
+  const r = syn.get(d1, 'SELECT * FROM coord_publications WHERE id = ?1', l);
+  const others = syn.rows(d1, "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'coord_publications' "
+    + "AND sql LIKE '%BEFORE INSERT%' AND name <> 'coord_publications_consented'").map((t) => t.name);
+  assert.ok(syn.get(d1, "SELECT 1 AS x FROM sqlite_master WHERE name = 'coord_publications_consented'"), 'the rule exists');
+  const copy = (consents) => () => insertRow(d1, 'coord_publications', { ...r, id: newId('l'), consents, ended_at: null,
+    end_event: null, end_reason: null, closed_gen: null, request_event: r.end_event, opened_gen: r.closed_gen });
+  assert.match(without(d1, others, copy(0)), /at least one consent/);
+  assert.equal(without(d1, others, copy(1)), 'ok');
 });

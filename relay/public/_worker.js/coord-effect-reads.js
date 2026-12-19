@@ -10,8 +10,10 @@
 //   whether it is the caller (mine), never another executor's id.
 // - An effective steward of the kind reads executionReport: the count of the kind's effects in each state, and the
 //   effects needing a person's attention: blocked, unknown, claimed past the lease, or claimed by an executor since
-//   revoked or expired. Ids only: never an effect's locator, digest, artifact name, size or media type. Of each current
-//   attempt, its executor's id and status (live, revoked, expired).
+//   revoked or expired, and (009B, decided 2026-12-18) every open mandatory removal: a failed, cancelled or exhausted
+//   unshare whose removal is still required and carried by no later one (coord-effects.js REMOVAL), to reissue. Ids
+//   only: never an effect's locator, digest, artifact name, size or media type. Of each current attempt, its
+//   executor's id and status (live, revoked, expired).
 // A list answers the first COORD.execution.page items in a fixed order and says whether there are more; there is no
 // cursor: claims, observations and steward actions move items out of each view. Nothing here returns a credential,
 // a secret, an event id, a request key or anything of another kind.
@@ -22,6 +24,7 @@ import { isId } from './coord-ids.js';
 import { SCHEMA_EXACT } from './coord.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
 import { EXECUTABLE } from './coord-execution.js';
+import { removalOpen } from './coord-effects.js';
 import { executorCheck, executorRefusal, scopedTo } from './executor-auth.js';
 import { actorCheck, actorRefusal } from './research-auth.js';
 import { restrictedIn } from './coord-authority.js';
@@ -121,7 +124,7 @@ export async function executionReport(binding, cred, input) {
     return refusal('bad_request');
   }
   const check = actorCheck(cred, { scope: 'kind', kind: input.kind });
-  const values = check.bind({ limit: PAGE + 1 });
+  const values = check.bind({ limit: PAGE + 1, max_attempts: COORD.execution.attempts });
   const STEWARD = "EXISTS (SELECT 1 FROM coord_effective_roles WHERE rid = @actor_rid AND role = 'steward' "
     + 'AND kind = @actor_kind)';
   const pick = (sql) => Object.fromEntries([...new Set([...sql.matchAll(/@(\w+)/g)].map((m) => m[1]))]
@@ -140,7 +143,7 @@ export async function executionReport(binding, cred, input) {
     + 'LEFT JOIN coord_effect_attempts AS a ON a.id = f.attempt LEFT JOIN coord_executors AS x ON x.id = a.executor '
     + `WHERE ${check.sql} AND ${STEWARD} AND (f.state IN ('blocked', 'unknown') OR (f.state = 'claimed' `
     + 'AND a.outcome IS NULL AND (a.expires_at <= clock.now OR x.revoked_at IS NOT NULL '
-    + 'OR x.expires_at <= clock.now))) '
+    + `OR x.expires_at <= clock.now)) OR ${removalOpen('f')}) `
     + `ORDER BY f.updated_at, f.id LIMIT @limit`;
   const out = await read(binding, [auth, counts, attention].map((s) => stmt(s, pick(s))));
   if (!out) return unavailable();

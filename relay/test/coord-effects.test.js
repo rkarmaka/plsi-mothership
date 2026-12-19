@@ -360,7 +360,7 @@ test('EF7 no executor and no unregistered action creates intent: an executor\'s 
     { type: 'projection_sync', action: 'publication_request' }, { type: 'projection_sync', action: 'publication_withdraw' },
     { type: 'snapshot_share', action: 'publication_request' }, { type: 'snapshot_unshare', action: 'consent_withdraw' },
     { type: 'snapshot_unshare', action: 'effect_observe' }, { type: 'snapshot_unshare', action: 'publication_request' },
-    { type: 'snapshot_unshare', action: 'publication_withdraw' }]);
+    { type: 'snapshot_unshare', action: 'publication_withdraw' }, { type: 'snapshot_unshare', action: 'removal_reissue' }]);
   const p = await project(fresh, A);
   const box = outbox(['projection_sync']);
   const before = fresh.dump();

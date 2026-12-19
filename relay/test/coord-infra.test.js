@@ -119,7 +119,7 @@ function refusedSql(d1, sql, ...values) {
 
 // K: registries
 
-test('K1 0003 to 0011 register no kind and exactly the 008C, 008D, 008E.1a, 008E.1b, 008E.2, 008E.3, 008F.1, 008F.3 and 008F.4 actions; a fresh store has no kind, code, grant or event', () => {
+test('K1 0003 to 0012 register no kind and exactly the 008C, 008D, 008E.1a, 008E.1b, 008E.2, 008E.3, 008F.1, 008F.3, 008F.4 and 009B actions; a fresh store has no kind, code, grant or event', () => {
   const d1 = fakeD1();
   assert.equal(count(d1, 'coord_kinds'), 0);
   for (const t of ['coord_kind_init', 'coord_codes', 'coord_roles', 'coord_events']) assert.equal(count(d1, t), 0, t);
@@ -130,12 +130,12 @@ test('K1 0003 to 0011 register no kind and exactly the 008C, 008D, 008E.1a, 008E
       'enroll', 'executor_create', 'executor_revoke', 'member_join', 'member_leave', 'member_offer', 'member_remove',
       'offer_cancel', 'project_code_cancel', 'project_code_issue', 'project_create', 'project_role_grant',
       'project_role_renounce', 'project_role_revoke', 'projection_refresh', 'publication_request',
-      'publication_withdraw', 'reinstate', 'restrict', 'review', 'review_supersede',
+      'publication_withdraw', 'reinstate', 'removal_reissue', 'restrict', 'review', 'review_supersede',
       'review_withdraw', 'revoke_self', 'role_grant', 'role_renounce', 'role_revoke', 'rotate', 'subject_create',
       'suspend', 'unrestrict', 'version_create']);
   for (const f of ['0003_enrollment_roles.sql', '0004_identity_lifecycle.sql', '0005_projects_membership.sql',
     '0006_project_roles.sql', '0007_subjects_versions.sql', '0008_reviews_consent_decisions.sql',
-    '0009_executors_outbox.sql', '0010_artifact_verification.sql', '0011_publications.sql']) {
+    '0009_executors_outbox.sql', '0010_artifact_verification.sql', '0011_publications.sql', '0012_audit_corrections.sql']) {
     assert.doesNotMatch(readFileSync(new URL(f, MIGRATIONS), 'utf8'), /INSERT INTO coord_kinds/, f);
   }
 });
@@ -628,7 +628,7 @@ test('R3 a reused nonce with anything else changed is request_reused and changes
 
 test('R4 every refusal changes nothing and writes no event; precedence: schema, kind, actor, request, then the operation', async () => {
   const cases = [
-    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (12)')],
+    ['coord_schema_mismatch', (d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (13)')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 4')],
     ['coord_schema_mismatch', (d1) => d1.raw.exec('DELETE FROM coord_schema WHERE version = 3')],
     ['kind_unsupported', null, { scope: 'kind', kind: 'kind_z' }],
@@ -641,7 +641,7 @@ test('R4 every refusal changes nothing and writes no event; precedence: schema, 
     ['test_first', null, KIND_A, 1, [{ error: 'test_first', sql: '0' }, { error: 'test_second', sql: '0' }]],
     ['coord_schema_mismatch', (d1) => { // the schema outranks every other failure
       states.revoke(d1, A);
-      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (12)');
+      d1.raw.exec('INSERT INTO coord_schema (version) VALUES (13)');
     }, { scope: 'kind', kind: 'kind_z' }],
     ['kind_unsupported', (d1) => states.revoke(d1, A), { scope: 'kind', kind: 'kind_z' }],
     ['identity_suspended', null, KIND_A, 1, [{ error: 'test_refused', sql: '0' }], (d1) => states.suspend(d1, A)],
@@ -678,7 +678,7 @@ test('R5 a replay needs current authentication and authority: a historical event
   assert.deepEqual(await replayAfter((d1) => { states.initKind(d1, 'kind_a'); states.restrict(d1, A, 'kind_a'); }),
     refusal('identity_restricted'));
   assert.deepEqual(await replayAfter((d1) => states.rotate(d1, A)), refusal('credential_outdated'));
-  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (12)')), refusal('coord_schema_mismatch'));
+  assert.deepEqual(await replayAfter((d1) => d1.raw.exec('INSERT INTO coord_schema (version) VALUES (13)')), refusal('coord_schema_mismatch'));
   // An authority check marked for replays is required again; a state check is not (the change consumed its state).
   const authorityGone = [{ error: 'test_not_allowed', sql: "EXISTS (SELECT 1 FROM bumps WHERE id = 3 AND n = 0)", replay: true }];
   assert.deepEqual(await replayAfter((d1) => d1.raw.exec('UPDATE bumps SET n = 5 WHERE id = 3'), authorityGone), refusal('test_not_allowed'));
@@ -890,8 +890,8 @@ test('R13 each principal runs only its own actions, so no change without a crede
   // when its event lacks that action's fields, as this synthetic change does: the batch aborts, so it reads as unknown,
   // and nothing is written.
   const actions = d1.raw.prepare('SELECT action FROM coord_actions ORDER BY action').all().map((r) => r.action);
-  assert.equal(actions.length, 48); // the nine of 0003, the six of 0004, the six of 0005, the five of 0006, the two of 0007,
-  // the six of 0008, the seven of 0009, the three of 0010, the three of 0011 and test_bump
+  assert.equal(actions.length, 49); // the nine of 0003, the six of 0004, the six of 0005, the five of 0006, the two of 0007,
+  // the six of 0008, the seven of 0009, the three of 0010, the three of 0011, the one of 0012 and test_bump
   const lifecycle = ['reinstate', 'restrict', 'revoke_self', 'rotate', 'suspend', 'unrestrict'];
   const project = ['project_create', 'member_offer', 'offer_cancel', 'member_join', 'member_leave', 'member_remove',
     'project_code_issue', 'project_code_cancel', 'project_role_grant', 'project_role_revoke', 'project_role_renounce'];
@@ -899,7 +899,8 @@ test('R13 each principal runs only its own actions, so no change without a crede
     'consent_withdraw', 'decide'];
   // 0009 (008F.1): the steward's execution actions are shaped too; the executor's own three are reserved to an executor
   // credential, whose principal executor-auth.test.js (EA9) runs against every action.
-  const execution = ['executor_create', 'executor_revoke', 'effect_cancel', 'effect_requeue'];
+  // 0012 (009B): the steward's removal reissue likewise.
+  const execution = ['executor_create', 'executor_revoke', 'effect_cancel', 'effect_requeue', 'removal_reissue'];
   // 0010 (008F.3): the source scope actions and the verification request are shaped too.
   const artifacts = ['artifact_source_assign', 'artifact_source_end', 'artifact_verify'];
   // 0011 (008F.4): the publication actions and the projection refresh are shaped too.
@@ -1201,4 +1202,33 @@ test('Z2 the schema objects of 0003, exactly, kept by 0004 but for the view it r
   const dump = d1.dump();
   for (const secret of [n1, recovery, text, text.slice(8), tok, tok.split('.')[2], RS]) assert.ok(!dump.includes(secret));
   assert.ok(dump.includes(await recoveryCommitment(recovery)));
+});
+
+// (009B; 009A finding L3) The runner's textual checks cannot be passed by quoting: a double-quoted identifier or a
+// schema-qualified name in any SQL of a change spec is refused before anything is sent.
+test('U7 a quoted or schema-qualified identifier in a change spec is refused before the store is called', async () => {
+  const syn = await import('./coord-synthetic.js');
+  const xs = await import('./coord-execution-synthetic.js');
+  const { protectedChange, CURRENT } = await import('../public/_worker.js/coord-op.js');
+  const { executorCheck } = await import('../public/_worker.js/executor-auth.js');
+  const { actorCheck } = await import('../public/_worker.js/research-auth.js');
+  const d1 = await syn.world();
+  const { xid } = await xs.executor(d1);
+  const byX = executorCheck(await xs.xcred(xid), { scope: 'kind', kind: syn.K.owned });
+  const byB = actorCheck(await syn.cred(syn.B), { scope: 'kind', kind: syn.K.owned });
+  const producer = (table) => ({ action: 'effect_observe', by: byX, nonce: syn.nonce(),
+    event: { executor_id: '@actor_xid', effect_id: `'f_${'1'.repeat(32)}'` },
+    effects: [{ rows: 1, sql: `INSERT INTO ${table} (type, action) SELECT 'artifact_snapshot', 'review' FROM ${CURRENT}` }] });
+  const event = (table) => ({ action: 'role_renounce', by: byB, nonce: syn.nonce(), event: { subject: '@actor_rid' },
+    effects: [{ rows: 1, sql: `INSERT INTO ${table} (id) SELECT 'x' FROM ${CURRENT}` }] });
+  const before = d1.dump();
+  d1.control.calls = 0;
+  for (const spec of [producer('"coord_effect_producers"'), producer('main.coord_effect_producers'),
+    event('"coord_events"'), event('temp.coord_events'),
+    { ...event('coord_roles'), checks: [{ error: 'x', sql: 'EXISTS (SELECT 1 FROM "coord_roles")' }] },
+    { ...event('coord_roles'), post: ['EXISTS (SELECT 1 FROM main.coord_roles)'] }]) {
+    await assert.rejects(protectedChange(d1, spec), TypeError);
+  }
+  assert.equal(d1.control.calls, 0);
+  assert.equal(d1.dump(), before);
 });

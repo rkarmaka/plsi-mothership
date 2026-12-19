@@ -26,6 +26,9 @@ import { exactly } from './coord-fields.js';
 import { isId } from './coord-ids.js';
 import { IS_STEWARD, STEWARD } from './coord-issue.js';
 import { held } from './coord-execution.js';
+import { REISSUE, REMOVAL } from './coord-effects.js';
+import { newId } from './coord-ids.js';
+import { StoreError, CommittedViolation, stmt, store } from './coord-store.js';
 import { actorCheck } from './research-auth.js';
 
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
@@ -33,6 +36,7 @@ const refusal = (error) => answered({ ok: false, outcome: 'refused', error });
 const FIELDS = Object.freeze({
   cancel: Object.freeze(['kind', 'effect_id', 'state', 'attempts', 'nonce']),
   requeue: Object.freeze(['kind', 'effect_id', 'attempts', 'nonce']),
+  reissue: Object.freeze(['kind', 'effect_id', 'nonce']),
 });
 const formed = (input, names, valid) => exactly(input, names) && typeof input.kind === 'string'
   && KIND.test(input.kind) && isId('f', input.effect_id) && Number.isSafeInteger(input.attempts)
@@ -63,16 +67,19 @@ const done = (result, state) => answered(result, result.ok ? { replay: result.ou
 // attempts, nonce}, exactly: state 'pending' or 'blocked', the state the caller expects; attempts the count it expects.
 // Before any store call: bad_request (also for any other state: a claimed or unknown effect is never cancelled). Then
 // the runner's refusals, then, in order: not_steward (also on a replay); effect_not_found (none of that id in the
-// kind); state_changed (not in the state named with the attempt count named). External on success: {ok, replay, kind,
-// effect_id, state: 'cancelled'}.
+// kind); removal_mandatory (009B, decided 2026-12-18: an unshare is a mandatory removal and is never cancelled by a
+// steward; a failed or exhausted one is reissued instead, reissueRemoval; migration 0012 refuses it too); state_changed
+// (not in the state named with the attempt count named). External on success: {ok, replay, kind, effect_id, state:
+// 'cancelled'}.
 export async function cancelEffect(binding, cred, input) {
   if (!formed(input, FIELDS.cancel, (i) => ['pending', 'blocked'].includes(i.state))) return refusal('bad_request');
   const { kind, effect_id: effectId, state, attempts, nonce } = input;
   const result = await protectedChange(binding, change('effect_cancel', cred, kind, nonce,
     { effect_id: effectId, state, attempts }, {
-      checks: [{ error: 'state_changed', sql: 'f.state = @state AND f.attempts = @attempts' }],
+      checks: [{ error: 'removal_mandatory', sql: "f.type <> 'snapshot_unshare'" },
+        { error: 'state_changed', sql: 'f.state = @state AND f.attempts = @attempts' }],
       set: "state = 'cancelled', result = 'cancelled'", from: "'pending', 'blocked'",
-      to: "f.state = 'cancelled' AND f.result = 'cancelled'" }));
+      to: "f.state = 'cancelled' AND f.result = 'cancelled' AND f.type <> 'snapshot_unshare'" }));
   return done(result, 'cancelled');
 }
 
@@ -92,4 +99,55 @@ export async function requeueEffect(binding, env, cred, input) {
       set: 'state = \'pending\', result = NULL, not_before = ev.at', from: "'blocked'",
       to: "f.state = 'pending' AND f.result IS NULL AND f.not_before = ev.at" }));
   return done(result, 'pending');
+}
+
+// (009B; 009A finding H1, decided 2026-12-18) Reissues an open mandatory removal (coord-effects.js REMOVAL): a new
+// snapshot_unshare of the same publication, verification and snapshot, pending and never attempted, with its own
+// COORD.execution.attempts (the database's 20 still bound it). The unshare named stays as it was, with its attempts and
+// observations, as history; exhausting an effect never ends the obligation. By an effective steward of the kind, whose
+// grant the event records (migration 0012 checks it, and every rule below, again). Not while the deployment holds
+// execution, as a requeue. input: {kind, effect_id, nonce}, exactly. Before any store call: bad_request, then
+// execution_held. Then the runner's refusals, then, in order: not_steward (also on a replay); effect_not_found (none of
+// that id in the kind); removal_unsupported (not an unshare); removal_satisfied (it is done); removal_unresolved (its
+// outcome is not settled: pending, claimed or unknown, so let it run or observe it first; or blocked with attempts
+// left, so requeue it); removal_not_required (a live publication exposing files counts its verification: that access
+// is authorized, and its own ending writes its unshares); removal_outstanding (another unshare carries the obligation:
+// it was reissued already, a later ending wrote an unshare of the snapshot, or another unshare of the snapshot is
+// outstanding, in any order: coord-effects.js REMOVAL.carried; never decided by creation times); id_collision. External
+// on success: {ok, replay, kind, effect_id, reissued}: reissued, the new effect's id (on a replay too). Statements: 5.
+export async function reissueRemoval(binding, env, cred, input) {
+  if (!exactly(input, FIELDS.reissue) || typeof input.kind !== 'string' || !KIND.test(input.kind)
+    || !isId('f', input.effect_id) || parseNonce(input.nonce) === null) return refusal('bad_request');
+  if (held(env)) return refusal('execution_held');
+  const { kind, effect_id: effectId, nonce } = input;
+  const result = await protectedChange(binding, {
+    action: 'removal_reissue', by: actorCheck(cred, { scope: 'kind', kind }), nonce, params: { effect_id: effectId },
+    values: { effect_id: effectId, max_attempts: COORD.execution.attempts, reissue_id: newId('f') },
+    from: [STEWARD, EFFECT],
+    event: { effect_id: 'f.id', grant_id: 'issuer.grant_id', role: "'steward'" },
+    checks: [IS_STEWARD, FOUND,
+      { error: 'removal_unsupported', sql: "f.type = 'snapshot_unshare'" },
+      { error: 'removal_satisfied', sql: "f.state <> 'done'" },
+      { error: 'removal_unresolved', sql: REMOVAL.resolved('f') },
+      { error: 'removal_not_required', sql: REMOVAL.needed('f') },
+      { error: 'removal_outstanding', sql: `NOT ${REMOVAL.carried('f')}` },
+      { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_effects WHERE id = @reissue_id)' }],
+    effects: [REISSUE.effect],
+    post: REISSUE.post,
+  });
+  if (!result.ok) return answered(result);
+  // The new effect's id, from its creating event: the event is the change's own or, on a replay, the earlier one's.
+  let rows;
+  try {
+    rows = await store(binding).all(stmt("SELECT id FROM coord_effects WHERE create_event = @event "
+      + "AND type = 'snapshot_unshare'", { event: result.event.id }));
+  } catch (e) {
+    if (e instanceof StoreError || e instanceof CommittedViolation) return answered({ ok: false, outcome: 'unknown' });
+    throw e;
+  }
+  if (rows.length !== 1 || !isId('f', rows[0]?.id)) {
+    return answered({ ok: false, outcome: 'inconsistent', violation: 'bad_event' });
+  }
+  return answered(result, { replay: result.outcome === 'replayed', kind: result.event.kind,
+    effect_id: result.event.effect_id, reissued: rows[0].id });
 }

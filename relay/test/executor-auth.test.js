@@ -227,7 +227,7 @@ test('EA9 the runner: an executor runs effect_claim, effect_report and effect_ob
   const xcheck = executorCheck(xc, { scope: 'kind', kind: K.owned });
   const actions = rows(d1, 'SELECT action FROM coord_actions ORDER BY action').map((r) => r.action);
   const own = ['effect_claim', 'effect_observe', 'effect_report'];
-  assert.equal(actions.length, 47); // 0010 adds three (008F.3), 0011 three (008F.4)
+  assert.equal(actions.length, 48); // 0010 adds three (008F.3), 0011 three (008F.4), 0012 one (009B)
   assert.ok(own.every((a) => actions.includes(a)));
   const spec = (action, by, extra = {}) => ({ action, by, nonce: nonce(), effects: [{ rows: 0,
     sql: `UPDATE coord_kinds SET kind = coord_kinds.kind FROM ${CURRENT} AND 0` }], ...extra });

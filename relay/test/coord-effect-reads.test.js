@@ -237,7 +237,7 @@ test('XV8 reads write nothing, take one batch, and answer no credential, secret 
   assert.deepEqual((await reportS(d1, A)).external, refused('coord_unavailable'));
   d1.control.down = false;
   // A schema other than exactly 1..9 refuses every read.
-  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (12)');
+  d1.raw.exec('INSERT INTO coord_schema (version) VALUES (13)');
   assert.deepEqual((await listX(d1, X, 'claimable')).external, refused('coord_schema_mismatch'));
   assert.deepEqual((await reportS(d1, A)).external, refused('coord_schema_mismatch'));
 });

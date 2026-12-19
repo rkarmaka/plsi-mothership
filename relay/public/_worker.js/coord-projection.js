@@ -7,7 +7,8 @@
 // - The document, built deterministically from one batch of reads (one transaction): the kind, the generation read, and
 //   for each live publication currently eligible (coord-eligibility.js, decided 2026-12-18: every sealed consenter
 //   active and unrestricted in the kind, and the domain still publishing this way, accepting every sealed agreement text
-//   and requiring no consent it lacks; a live record alone never suffices), in publication-id order: its ids, the
+//   and requiring no consent it lacks; since 009B, decided 2026-12-18, no sealed verification with an unresolved
+//   uncertain finding; a live record alone never suffices), in publication-id order: its ids, the
 //   version's relay digest, the acceptance time, the generation it opened at, its contributors' handles (public
 //   attribution, §14), the domain's `listing` text fields of the version's content, and for 'listing_with_files' each
 //   counted snapshot. No email, research id, review, consent detail or other content. An ineligible one is left out at
@@ -34,7 +35,7 @@ import { answered } from './coord-op.js';
 import { exactly } from './coord-fields.js';
 import { isId } from './coord-ids.js';
 import { domainFor } from './coord-domains.js';
-import { domainEligible, goodStanding } from './coord-eligibility.js';
+import { domainEligible, goodStanding, integrityClear } from './coord-eligibility.js';
 import { CommittedViolation, StoreError, stmt, store } from './coord-store.js';
 import { executorCheck, executorRefusal, scopedTo } from './executor-auth.js';
 import { enc } from './sign.js';
@@ -55,7 +56,8 @@ const EVIDENCE = 'JOIN coord_publication_evidence AS pe ON pe.request_event = l.
 const reads = (domain) => [
   'SELECT coalesce(max(generation), 0) AS generation FROM coord_projection_generations WHERE kind = @kind',
   'SELECT l.id, l.project_id, l.subject_id, l.version_id, l.opened_gen, l.exposure, v.digest, d.decided_at, '
-    + `(${goodStanding('l')} AND ${domainEligible(domain, 'l')}) AS eligible, (SELECT av.id FROM coord_versions AS av `
+    + `(${goodStanding('l')} AND ${domainEligible(domain, 'l')} AND ${integrityClear('l')}) AS eligible, `
+    + '(SELECT av.id FROM coord_versions AS av '
     + "JOIN coord_decisions AS ad ON ad.version_id = av.id AND ad.outcome = 'accept' WHERE av.subject_id = l.subject_id "
     + 'ORDER BY av.n DESC LIMIT 1) AS latest_accepted'
     + domain.listing.map((f, i) => `, CASE WHEN json_type(c.body, '$.${f}') = 'text' `

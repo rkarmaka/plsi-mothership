@@ -138,7 +138,8 @@ export async function observeProjection(binding, cred, input) {
     checks: [FOUND,
       { error: 'attempt_stale', sql: 'f.attempt = @attempt_id AND a.id IS NOT NULL' },
       { error: 'state_changed', sql: 'f.state = @state' },
-      { error: 'lease_active', sql: "@state <> 'claimed' OR (a.outcome IS NULL AND a.expires_at <= clock.now)" },
+      { error: 'lease_active', sql: "@state <> 'claimed' OR (a.outcome IS NULL AND a.expires_at <= clock.now)",
+        lower: true },
       IN_RANGE],
     effects: [
       { rows: 1, sql: 'INSERT INTO coord_effect_observations (event, effect_id, attempt_id, executor, result, '

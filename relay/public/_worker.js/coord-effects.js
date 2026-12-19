@@ -20,7 +20,7 @@
 // each type's conditions at claim (coord-execution.js), stated again by migration 0011.
 import { CURRENT, removalOnly } from './coord-op.js';
 import { newId } from './coord-ids.js';
-import { goodStanding } from './coord-eligibility.js';
+import { goodStanding, integrityClear } from './coord-eligibility.js';
 
 export const EFFECT_TYPES = Object.freeze(['artifact_snapshot', 'projection_sync', 'snapshot_share',
   'snapshot_unshare']);
@@ -117,14 +117,20 @@ export function outbox(types) {
 // (008F.4) Each type's applicability at claim (Phase A §4.2, §11.3), of the effect row f, now: a snapshot while its
 // version is its subject's undecided head and its reference has no current verification (008F.2, 008F.3); a share while
 // its publication is live and its verification current; an unshare once its publication has ended and no live
-// publication counts its verification (so a stale unshare never removes a replacement's access); a sync of a generation
+// publication exposing files counts its verification (so a stale unshare never removes a replacement's access; 009B,
+// 009A finding C1: a replacement that exposes no files needs no access, so the removal still runs); a sync of a
+// generation
 // while that generation is its kind's latest (a sync without one, from a LABELLED test producer, always). An effect not
 // applicable is cancelled at its claim ('inapplicable'), starting no attempt. A done share, unshare or sync is reopened
 // by an observation only while it applies.
 const LIVE = (l) => `EXISTS (SELECT 1 FROM coord_publications AS ${l} WHERE ${l}.id = f.publication_id `
   + `AND ${l}.ended_at IS NULL)`;
-const EXPOSED = 'EXISTS (SELECT 1 FROM coord_publication_evidence AS xe JOIN coord_publications AS xl '
-  + 'ON xl.request_event = xe.request_event WHERE xe.verification_id = f.verification_id AND xl.ended_at IS NULL)';
+// A live publication exposing files counts the verification `h` (a column): access to its snapshot is legitimately
+// authorized now.
+const exposing = (h) => 'EXISTS (SELECT 1 FROM coord_publication_evidence AS xe JOIN coord_publications AS xl '
+  + `ON xl.request_event = xe.request_event WHERE xe.verification_id = ${h} AND xl.ended_at IS NULL `
+  + "AND xl.exposure = 'listing_with_files')";
+const EXPOSED = exposing('f.verification_id');
 const LATEST = '(f.generation IS NULL OR f.generation = (SELECT max(ag.generation) FROM coord_projection_generations '
   + 'AS ag WHERE ag.kind = f.kind))';
 export const APPLICABLE = `(CASE f.type WHEN 'projection_sync' THEN ${LATEST} WHEN 'artifact_snapshot' THEN EXISTS (`
@@ -149,17 +155,50 @@ export const FREE = `(CASE f.type WHEN 'snapshot_share' THEN NOT ${BUSY("'snapsh
   + "WHERE bs.kind = f.kind AND bs.type = 'projection_sync' AND bs.generation IS NOT NULL AND bs.id <> f.id "
   + "AND bs.state IN ('claimed', 'unknown')) ELSE 1 END)";
 // A share's publication is currently eligible by standing (coord-eligibility.js goodStanding; decided 2026-12-18:
-// wait). A share of a live publication whose sealed consenter is restricted, suspended or revoked is neither claimed
-// (publication_ineligible: nothing written, it waits) nor reopened; it runs if eligibility returns while the
-// publication is live, and is cancelled once it ends. Other types: always.
+// wait) and, since 009B (decided 2026-12-18), by integrity (integrityClear: no verification it sealed has an unresolved
+// uncertain finding). A share of a live publication whose sealed consenter is restricted, suspended or revoked, or
+// whose sealed verification is doubted, is neither claimed (publication_ineligible: nothing written, it waits) nor
+// reopened; it runs if eligibility returns while the publication is live (its own authorization; nothing is created),
+// and is cancelled once it ends. Claimed before either change, its pre-call read applies this same condition and stops
+// it (coord-shares.js; standing since the 009B final authorization, 2026-12-19). Other types: always.
 export const ELIGIBLE = "(f.type <> 'snapshot_share' OR EXISTS (SELECT 1 FROM coord_publications AS el "
-  + `WHERE el.id = f.publication_id AND ${goodStanding('el')}))`;
+  + `WHERE el.id = f.publication_id AND ${goodStanding('el')} AND ${integrityClear('el')}))`;
 // At claim, an applicable effect waits (refused, nothing written) while its share's publication is ineligible or its
 // target busy; a done one reopens only while it applies and, for a share, its publication is eligible.
 export const WAITS = Object.freeze([
   Object.freeze({ error: 'publication_ineligible', sql: `(NOT ${APPLICABLE} OR ${ELIGIBLE})` }),
   Object.freeze({ error: 'target_busy', sql: `(NOT ${APPLICABLE} OR ${FREE})` })]);
 export const REOPENABLE = `(${APPLICABLE} AND ${ELIGIBLE})`;
+
+// (009B; 009A finding H1, decided 2026-12-18) Mandatory removals. An unshare removes public access, and its obligation
+// outlives any one effect. A steward never cancels one (coord-effect-controls.js; migration 0012); the kernel cancels
+// one at its claim, as inapplicable, only while a live publication exposing files counts its verification
+// (legitimately authorized access; migration 0012 restates it). Over the unshare row `o`:
+// - resolved: its external outcome is settled and it will not run again by itself: failed (a terminal failure, or its
+//   attempts exhausted), cancelled, or blocked with its attempts exhausted (a blocked one with attempts left is
+//   requeued instead);
+// - needed: removal is still required: no live publication exposing files counts its verification;
+// - carried (009B final review; by structure, never creation times): (1) a removal_reissue names it (its reissue heads
+//   the obligation, in any state); (2) a later ending (a greater closed_gen: the kind's unique, per-event generation)
+//   wrote an unshare of the verification; or (3) another unshare of it is outstanding (pending, claimed, unknown, or
+//   blocked with attempts left), in any order: it runs, or is observed first. A done one counts only as (1) or (2).
+// Open: resolved, needed and not carried; at most one per snapshot (the latest ending's chain head), in the stewards'
+// report (coord-effect-reads.js), reissued as a new effect (reissueRemoval). @max_attempts: COORD.execution.attempts.
+export const REMOVAL = Object.freeze({
+  resolved: (o) => `(${o}.state IN ('failed', 'cancelled') OR (${o}.state = 'blocked' `
+    + `AND ${o}.attempts >= @max_attempts))`,
+  needed: (o) => `NOT ${exposing(`${o}.verification_id`)}`,
+  carried: (o) => '(EXISTS (SELECT 1 FROM coord_effects AS rr JOIN coord_events AS re ON re.id = rr.create_event '
+    + `WHERE rr.verification_id = ${o}.verification_id AND re.action = 'removal_reissue' AND re.effect_id = ${o}.id) `
+    + 'OR EXISTS (SELECT 1 FROM coord_effects AS rb JOIN coord_publications AS lb ON lb.id = rb.publication_id '
+    + `JOIN coord_publications AS lo ON lo.id = ${o}.publication_id WHERE rb.type = 'snapshot_unshare' `
+    + `AND rb.verification_id = ${o}.verification_id AND lb.closed_gen > lo.closed_gen) `
+    + "OR EXISTS (SELECT 1 FROM coord_effects AS rc WHERE rc.type = 'snapshot_unshare' "
+    + `AND rc.verification_id = ${o}.verification_id AND rc.id <> ${o}.id AND (rc.state IN ('pending', 'claimed', `
+    + "'unknown') OR (rc.state = 'blocked' AND rc.attempts < @max_attempts))))",
+});
+export const removalOpen = (o) => `(${o}.type = 'snapshot_unshare' AND ${REMOVAL.resolved(o)} `
+  + `AND ${REMOVAL.needed(o)} AND NOT ${REMOVAL.carried(o)})`;
 
 // (008F.4) The publication outbox of one change. Each part is the set of rows of one type the change's event calls
 // for, as (verification, publication, position) for shares and unshares, from the publication the event opened
@@ -234,3 +273,27 @@ export function removalOutbox() {
   const box = publicationParts(false);
   return Object.freeze({ ...box, effect: removalOnly(box.effect) });
 }
+
+// (009B) The one statement of a removal reissue (coord-effect-controls.js reissueRemoval): a new unshare with the drawn
+// id @reissue_id, copying from the unshare the event names (ev.effect_id) its kind, scope, publication, verification,
+// snapshot, digest and size; pending, never attempted, claimable at once. Its posts: this event wrote exactly that one
+// effect, as copied, and changed no other.
+export const REISSUE = Object.freeze({
+  effect: Object.freeze({ rows: 1, sql: `INSERT INTO coord_effects (${PCOLUMNS}) `
+    + "SELECT @reissue_id, 'snapshot_unshare', "
+    + 'o.kind, o.project_id, o.subject_id, o.version_id, o.artifact, o.locator, o.expected_sha256, o.expected_bytes, '
+    + `NULL, ${FRESH}, o.publication_id, o.verification_id, NULL FROM coord_effects AS o, ${CURRENT} `
+    + "AND o.id = ev.effect_id AND o.type = 'snapshot_unshare'" }),
+  post: Object.freeze([
+    `(SELECT count(*) FROM coord_effects AS r, ${CURRENT} AND r.create_event = ev.id) = 1`,
+    `NOT EXISTS (SELECT 1 FROM coord_effects AS m, ${CURRENT} AND m.last_event = ev.id AND m.id <> @reissue_id)`,
+    'EXISTS (SELECT 1 FROM coord_effects AS r JOIN coord_events AS ev ON ev.id = r.create_event '
+      + 'JOIN coord_effects AS o ON o.id = ev.effect_id WHERE ev.key = @key AND ev.attempt = @attempt '
+      + "AND r.id = @reissue_id AND r.type = 'snapshot_unshare' AND o.type = 'snapshot_unshare' AND r.kind = ev.kind "
+      + 'AND r.kind = o.kind AND r.project_id = o.project_id AND r.subject_id = o.subject_id '
+      + 'AND r.version_id = o.version_id AND r.artifact = o.artifact AND r.locator = o.locator '
+      + 'AND r.expected_sha256 = o.expected_sha256 AND r.expected_bytes = o.expected_bytes AND r.media_type IS NULL '
+      + 'AND r.publication_id = o.publication_id AND r.verification_id = o.verification_id AND r.generation IS NULL '
+      + "AND r.state = 'pending' AND r.attempts = 0 AND r.attempt IS NULL AND r.result IS NULL "
+      + 'AND r.created_at = ev.at AND r.not_before = ev.at AND r.updated_at = ev.at AND r.last_event = ev.id)']),
+});

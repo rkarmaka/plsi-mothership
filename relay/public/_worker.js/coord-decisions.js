@@ -100,6 +100,24 @@ function recorded(domain, outcome) {
   };
 }
 
+// (009B; 009A finding L2) The domain's acceptance policy, stated again over what this decision stored, so the guard is
+// not its only statement (COORD §4.9): the decider is independent under the kernel's exclusions and the domain's
+// conflicts; and for an acceptance, its review evidence names at least the domain's number of distinct reviewers, each
+// independent likewise, and its consent evidence holds a consent, under an agreement text the domain accepts, of every
+// identity whose consent the domain requires. Migrations 0008 and 0010 check the kernel's part of these again.
+const AT = 'FROM coord_projects AS p JOIN coord_versions AS v ON v.id = @version_id WHERE p.id = @project_id';
+const REVIEWED = 'FROM coord_decision_evidence AS x JOIN coord_events AS ev ON x.decide_event = ev.id '
+  + `JOIN coord_reviews AS w ON w.id = x.review_id WHERE ${THIS}`;
+const policyHeld = (domain) => [
+  `EXISTS (SELECT 1 ${AT} AND ${independent(domain, '@actor_rid')})`,
+  `(@outcome <> 'accept' OR (SELECT count(DISTINCT w.reviewer) ${REVIEWED}) >= @minimum)`,
+  `NOT EXISTS (SELECT 1 ${REVIEWED} AND EXISTS (SELECT 1 ${AT} AND NOT ${independent(domain, 'w.reviewer')}))`,
+  `(@outcome <> 'accept' OR EXISTS (SELECT 1 ${AT} AND NOT EXISTS (SELECT 1 FROM (${participants(domain)}) AS need `
+    + 'WHERE NOT EXISTS (SELECT 1 FROM coord_decision_evidence AS ce '
+    + 'JOIN coord_events AS ev ON ce.decide_event = ev.id '
+    + `JOIN coord_consents AS cn ON cn.id = ce.consent_id WHERE ${THIS} AND cn.rid = need.rid `
+    + 'AND cn.agreement IN (SELECT value FROM json_each(@agreements))))))'];
+
 // Decides a version. input: {kind, project_id, version_id, outcome, reason, grant_id, rev, reviews, consents,
 // artifacts, nonce}, exactly: reason '' for accept, a reason code otherwise; reviews, consents and artifacts the
 // evidence ids, all [] unless accepting. Before any store call: bad_request (form, a malformed field, an outcome other
@@ -179,8 +197,8 @@ export async function decideVersion(binding, domains, cred, input) {
     // Before commit: this event's decision is the caller's, of the version, with the outcome, reason, grant, revision
     // and counts requested, at the event's time; its evidence is exactly the named reviews and consents, and its
     // artifact evidence exactly the named verifications, each a current one of the version, one per declared
-    // reference of an acceptance (none otherwise); it meets the domain's requirements; and the domain's records of it
-    // are exact.
+    // reference of an acceptance (none otherwise); it meets the domain's requirements and (009B) its acceptance
+    // policy; and the domain's records of it are exact.
     post: [
       'EXISTS (SELECT 1 FROM coord_decisions AS d JOIN coord_events AS ev ON d.decide_event = ev.id '
         + `WHERE ${THIS} AND d.id = @decision_id AND d.version_id = @version_id AND d.decider = @actor_rid `
@@ -200,6 +218,7 @@ export async function decideVersion(binding, domains, cred, input) {
         + "= CASE WHEN @outcome = 'accept' THEN (SELECT artifacts FROM coord_versions WHERE id = @version_id) "
         + 'ELSE 0 END',
       ...requirementsHeld(domain),
+      ...policyHeld(domain),
       ...records.post,
     ],
   });

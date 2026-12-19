@@ -40,10 +40,10 @@ test('C1 without COORD_DB every coordination path is 503 coord_not_configured; o
 
 test('C2 GET /coord/info on a migrated store: 200 with ok, coord_version and schema_version only', async () => {
   assert.equal(COORD_VERSION, 1);
-  assert.equal(SCHEMA_VERSION, 11);
+  assert.equal(SCHEMA_VERSION, 12);
   const env = fakeEnv({ COORD_DB: fakeD1() });
   for (const path of ['/coord/info', '/coord/info/']) {
-    await expectJson(await call(env, 'GET', path), 200, { ok: true, coord_version: 1, schema_version: 11 });
+    await expectJson(await call(env, 'GET', path), 200, { ok: true, coord_version: 1, schema_version: 12 });
   }
   await notAllowed(env);
 });
@@ -51,11 +51,11 @@ test('C2 GET /coord/info on a migrated store: 200 with ok, coord_version and sch
 test('C3 /coord/info reads no credential and needs no KV: every Authorization header gets the same answer', async () => {
   const env = fakeEnv({ COORD_DB: fakeD1() });
   for (const token of [installToken(), professionalToken(), ADMIN, INTAKE, 'not-a-token']) {
-    await expectJson(await call(env, 'GET', '/coord/info', { token }), 200, { ok: true, coord_version: 1, schema_version: 11 });
+    await expectJson(await call(env, 'GET', '/coord/info', { token }), 200, { ok: true, coord_version: 1, schema_version: 12 });
   }
   assert.equal(env.RELAY_KV.data.size, 0);
   const noKv = fakeEnv({ RELAY_KV: undefined, COORD_DB: fakeD1() });
-  await expectJson(await call(noKv, 'GET', '/coord/info'), 200, { ok: true, coord_version: 1, schema_version: 11 });
+  await expectJson(await call(noKv, 'GET', '/coord/info'), 200, { ok: true, coord_version: 1, schema_version: 12 });
 });
 
 test('C4 an empty, incomplete, newer or otherwise inconsistent version history is 503 coord_schema_mismatch', async () => {
@@ -63,19 +63,19 @@ test('C4 an empty, incomplete, newer or otherwise inconsistent version history i
   const env = fakeEnv({ COORD_DB: d1 });
   for (const list of [[], [1], [2], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6],
     [1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [1, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-    [11]]) {
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [12]]) {
     versions(d1, list);
     await expectJson(await call(env, 'GET', '/coord/info'), 503, refusal('coord_schema_mismatch'));
   }
-  versions(d1, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  versions(d1, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.equal((await call(env, 'GET', '/coord/info')).status, 200);
 });
 
 test('C5 schemaConsistent needs exactly 1..expected, not only the highest version', () => {
   assert.ok(schemaConsistent([1], 1));
-  assert.ok(schemaConsistent([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])); // SCHEMA_VERSION
-  assert.equal(schemaConsistent([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), false); // 0011 not applied
+  assert.ok(schemaConsistent([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])); // SCHEMA_VERSION
+  assert.equal(schemaConsistent([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]), false); // 0012 not applied
   assert.ok(schemaConsistent([1, 2, 3], 3));
   for (const [list, expected] of [[[], 1], [[2], 1], [[1, 2], 1], [[1, 1], 1], [['1'], 1], [[1.0001], 1], [[null], 1],
     [[1, 3], 3], [[2, 3], 3], [[1, 2], 3], [[1, 2, 3, 4], 3], [[3], 3], [[1, 3, 3], 3], [[0, 1, 2], 3]]) {
@@ -215,12 +215,13 @@ test('C11 sources: no node: import in the worker, no token or admin code in the 
   // coord-eligibility.js (008E.3) are off every route too. 008F.2's steward controls and reads use the actor check too,
   // and so do 008F.3's source scopes and verification requests; its executor module coord-snapshots.js does not. 008F.4's
   // publication requests and withdrawals and the projection refresh use it (and consent withdrawal its withdrawal
-  // check); its executor modules (rechecks, shares, the relay-side projection) do not.
+  // check); its executor modules (rechecks, shares, the relay-side projection) do not. 009B's read of ineligible
+  // publications uses it too.
   const operations = ['coord-bootstrap.js', 'coord-issue.js', 'coord-enroll.js', 'coord-roles.js', 'coord-restrict.js',
     'coord-revoke.js', 'coord-rotate.js', 'coord-projects.js', 'coord-membership.js', 'coord-project-roles.js',
     'coord-subjects.js', 'coord-reviews.js', 'coord-consent.js', 'coord-decisions.js', 'coord-executors.js',
     'coord-effect-controls.js', 'coord-effect-reads.js', 'coord-sources.js', 'coord-artifacts.js',
-    'coord-publications.js', 'coord-generations.js'];
+    'coord-publications.js', 'coord-generations.js', 'coord-publication-reads.js'];
   const users = ['research-auth.js', 'coord-keys.js', 'coord-op.js', ...operations];
   for (const f of readdirSync(dir).filter((x) => !users.includes(x))) {
     assert.doesNotMatch(source(f), /research-auth|RESEARCH_TOKEN_SECRET|plsr1/, f);
@@ -259,12 +260,12 @@ test('C12 SCHEMA_EXACT, the check a protected change makes in its transaction, a
     [2, 3], [1, 3], [5], [6], [7], [8],
     [1, 2, 4], [2, 3, 4], [1, 2, 3, 5], [2, 3, 4, 5], [1, 2, 3, 4, 6], [2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 7],
     [2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 8], [2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 9], [2, 3, 4, 5, 6, 7, 8, 9],
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [1, 2, 3, 4, 5, 6, 7, 8, 9, 11], [2, 3, 4, 5, 6, 7, 8, 9, 10],
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12], [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]]) {
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [1, 2, 3, 4, 5, 6, 7, 8, 9, 11], [2, 3, 4, 5, 6, 7, 8, 9, 10],
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13], [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]]) {
     versions(d1, list);
     const exact = d1.raw.prepare(`SELECT ${SCHEMA_EXACT} AS ok`).get().ok;
     assert.equal(exact === 1, schemaConsistent(list), JSON.stringify(list));
-    assert.equal(exact === 1, JSON.stringify(list) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+    assert.equal(exact === 1, JSON.stringify(list) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
       JSON.stringify(list));
   }
 });

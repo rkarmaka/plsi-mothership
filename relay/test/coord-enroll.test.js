@@ -473,7 +473,7 @@ test('EN7 the identical submission after a commit says only that it committed: n
     await unchanged(d1, () => enrolling(d1, { ...req, ...changed }), refused('request_reused'));
   }
   await unchanged(d1, () => enrolling(d1, { ...req, nonce: nonce() }), refused('code_invalid')); // a new request: spent
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (12)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (13)');
   await unchanged(d1, () => enrolling(d1, req), refused('coord_schema_mismatch'));
 });
 
@@ -617,7 +617,7 @@ test('ER4 recovery fails closed: store failure, a lost read, an inexact schema, 
   for (const changed of [{ recovery: 'x' }, { handle: 'A' }, { handle: undefined }]) {
     await unchanged(d1, () => recovering(d1, { ...req, ...changed }), refused('bad_request'), 0);
   }
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (12)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (13)');
   await unchanged(d1, () => recovering(d1, req), refused('coord_schema_mismatch'));
 });
 

@@ -232,7 +232,7 @@ test('BI3 issuance refusals change nothing: kind, initialization, bound identity
   states.restrict(d1, C, 'kind_b');
   assert.equal((await opBoot(d1, { rid: C })).internal.outcome, 'applied');
   // The exact schema is checked inside the transaction, first.
-  exec(d1, 'INSERT INTO coord_schema (version) VALUES (12)');
+  exec(d1, 'INSERT INTO coord_schema (version) VALUES (13)');
   await unchanged(d1, () => opEnroll(d1, { kind: 'kind_z' }), refused('coord_schema_mismatch'));
 });
 
@@ -558,5 +558,5 @@ test('BZ1 the 008C.2 modules: imports, no logging or network, off every route; B
     ['0001_coord_schema.sql', '0002_research_identity.sql', '0003_enrollment_roles.sql', '0004_identity_lifecycle.sql',
       '0005_projects_membership.sql', '0006_project_roles.sql', '0007_subjects_versions.sql',
       '0008_reviews_consent_decisions.sql', '0009_executors_outbox.sql',
-      '0010_artifact_verification.sql', '0011_publications.sql']);
+      '0010_artifact_verification.sql', '0011_publications.sql', '0012_audit_corrections.sql']);
 });

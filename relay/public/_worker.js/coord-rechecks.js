@@ -10,8 +10,10 @@
 //   (recheckVerification);
 // - uncertain (decided 2026-12-18): an answer that leaves integrity in doubt without establishing loss, with a reason
 //   from COORD.integrity.uncertain and no evidence (doubtVerification). It blocks a new publication until a later
-//   intact finding (integrity_uncertain), and ends, hides or invalidates nothing: a live publication stays live and
-//   served (decided 2026-12-18);
+//   intact finding (integrity_uncertain), and ends or invalidates nothing; while it is the latest finding, the live
+//   publication counting the verification is not currently eligible (coord-eligibility.js integrityClear; 009B,
+//   decided 2026-12-18): not served, left out of a new document, its shares waiting, endable by a steward as
+//   'ineligible';
 // - a pure transient provider failure (timeout, outage, rate limit): nothing. It says nothing about the snapshot; a new
 //   publication still needs an intact observation within COORD.publication.fresh (24 hours; migration 0011 caps it
 //   there), so it fails closed once that is older (integrity_stale). A live publication is not ended or hidden by age;
@@ -50,9 +52,6 @@ const alias = (h) => {
 // finding.
 export const observedAt = (h) => `max(${alias(h)}.verified_at, coalesce((SELECT max(rc.checked_at) `
   + `FROM coord_artifact_rechecks AS rc WHERE rc.verification_id = ${h}.id AND rc.outcome = 'intact'), 0))`;
-// The verification row `h`'s latest finding is uncertain (0 or 1).
-export const doubted = (h) => '((SELECT rd.outcome FROM coord_artifact_rechecks AS rd '
-  + `WHERE rd.verification_id = ${alias(h)}.id ORDER BY rd.n DESC LIMIT 1) IS 'uncertain')`;
 
 // One finding on a current verification, numbered next: the runner's change, shared by both outcomes.
 async function record(binding, cred, input, { outcome, row, values, checks = [], post }) {

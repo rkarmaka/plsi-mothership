@@ -71,7 +71,11 @@ const DML = /^\s*(INSERT|UPDATE|DELETE)\b/i;
 
 const plain = (o) => o !== null && typeof o === 'object'
   && [Object.prototype, null].includes(Object.getPrototypeOf(o));
-const sqlText = (s) => typeof s === 'string' && s.length > 0;
+// (009B; 009A finding L3) Every SQL text of a spec names its tables bare: a double-quoted identifier or a schema prefix
+// (main., temp.) would pass the textual checks above (NOT_FOR_EXECUTORS, WRITES_GUARDS) while naming the same table.
+// coord-store.js refuses the other quotings (` and [).
+const QUOTED = /"|\b(main|temp)\s*\./i;
+const sqlText = (s) => typeof s === 'string' && s.length > 0 && !QUOTED.test(s);
 
 function scopeKind(s) {
   const keys = plain(s) ? Object.keys(s).sort().join() : '';
@@ -155,8 +159,9 @@ function validated(spec) {
     throw new TypeError('event field');
   }
   if (!from.every((j) => sqlText(j) && /^LEFT JOIN\s/.test(j))) throw new TypeError('each join is a LEFT JOIN');
-  const checkOk = (c) => plain(c) && ERROR.test(c.error) && sqlText(c.sql) && [undefined, true].includes(c.replay);
-  if (!checks.every(checkOk)) throw new TypeError('a check is {error, sql, replay?}');
+  const checkOk = (c) => plain(c) && ERROR.test(c.error) && sqlText(c.sql) && [undefined, true].includes(c.replay)
+    && [undefined, true].includes(c.lower) && (!c.lower || c.sql.includes('clock.now'));
+  if (!checks.every(checkOk)) throw new TypeError('a check is {error, sql, replay?, lower?}');
   for (const e of effects) {
     const rowsOk = (Number.isSafeInteger(e?.rows) && e.rows >= 0) || sqlText(e?.rows);
     if (!plain(e) || !sqlText(e.sql) || !rowsOk || !DML.test(e.sql) || !e.sql.includes(CURRENT)
@@ -206,6 +211,8 @@ function explain({ applied, results }, checks, who) {
     return { ok: true, outcome: 'applied', event: eventOf(d) };
   }
   if (d.ev_mine === 1) throw badDiagnosis();
+  const early = checks.map((c, i) => (c.lower ? d[`e${i}`] : 1));
+  if (!early.every((v) => v === 0 || v === 1)) throw badDiagnosis();
   for (const [i, c] of checks.entries()) {
     if (c.key) {
       if ((holds[i] === 0) !== (d.ev_id !== null)) throw badDiagnosis();
@@ -222,7 +229,13 @@ function explain({ applied, results }, checks, who) {
     if (!why) throw badDiagnosis();
     return refused(why[0]);
   }
-  throw badDiagnosis(); // the guard refused although every check holds
+  // (009B; 009A finding M1) Every check holds now. A lower-bound check (one that turns true as time passes: a retry
+  // time reached, a lease ended, an executor expired out of a quota) may have failed at the guard's reading of the
+  // clock one second earlier, as D1 reads it once per statement: then the guard refused for it, and its refusal is the
+  // answer. Otherwise the guard refused although every check holds.
+  const flipped = checks.findIndex((c, i) => c.lower && early[i] === 0);
+  if (flipped >= 0) return refused(checks[flipped].error);
+  throw badDiagnosis();
 }
 
 // The guard, the diagnosis and the effects with their assertions, as SQL with @names.
@@ -237,7 +250,11 @@ function statementsOf(s, who, checks) {
     + `WHERE ${checks.map((c) => `(${c.sql})`).join(' AND ')}`;
   // The diagnosis reads the clock the guard used when it applied, so a time check cannot flip between the two.
   const actorColumns = who.check ? `, ${who.columns}` : '';
-  const diagnosis = `SELECT ${checks.map((c, i) => `coalesce((${c.sql}), 0) AS c${i}`).join(', ')}, `
+  // A lower-bound check is also read at the clock one second earlier (e<i>): what the guard read if a second ended
+  // between the two statements.
+  const earlier = (c, i) => (c.lower ? `, coalesce((SELECT (${c.sql.replaceAll('clock.now', 'early.now')}) `
+    + `FROM (SELECT clock.now - 1 AS now) AS early), 0) AS e${i}` : '');
+  const diagnosis = `SELECT ${checks.map((c, i) => `coalesce((${c.sql}), 0) AS c${i}${earlier(c, i)}`).join(', ')}, `
     + 'prior.id AS ev_id, prior.attempt IS @attempt AS ev_mine, '
     + '(prior.fingerprint IS @fingerprint AND prior.action IS @action) AS ev_same, prior.at AS ev_at, '
     + `prior.actor AS ev_actor, ${REPORTED.map((f) => `prior.${f} AS ev_${f}`).join(', ')}${actorColumns} `
@@ -269,7 +286,8 @@ export const postAssertion = (conditions) => 'INSERT INTO coord_assert (ok) SELE
 //            voided, project_id, offer_id, membership_id, subject_id, version_id, digest, review_id, consent_id,
 //            decision_id, executor_id, effect_id, attempt_id, source_id, verification_id and publication_id, and its
 //            kind when identity-scoped
-//   checks   [{error, sql, replay?}] in precedence order; replay: also required to answer a replay
+//   checks   [{error, sql, replay?, lower?}] in precedence order; replay: also required to answer a replay; lower
+//            (009B): the check compares clock.now as a lower bound, so it can turn true as time passes
 //   effects  [{sql, rows}]: sql reads FROM ${CURRENT}; rows: the exact count when applied (a number or SQL)
 //   post     SQL conditions that must hold after the effects when the change applied
 // Returns {ok: true, outcome: 'applied' | 'replayed', event} (event: its id, at, actor and every field above but the
@@ -302,7 +320,7 @@ export async function protectedChange(binding, spec) {
     ...(who.check ? [{ error: 'actor', sql: who.check.sql, replay: true, actor: true }] : []),
     { error: 'request_reused', key: true,
       sql: 'NOT EXISTS (SELECT 1 FROM coord_events WHERE key = @key AND attempt IS NOT @attempt)' },
-    ...s.checks.map((c) => ({ error: c.error, sql: c.sql, replay: c.replay === true })),
+    ...s.checks.map((c) => ({ error: c.error, sql: c.sql, replay: c.replay === true, lower: c.lower === true })),
   ];
   const own = who.check ? who.check.bind(s.values) : { ...s.values };
   const all = { ...own, key, event_id: newId('e'), fingerprint, action: s.action,

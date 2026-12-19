@@ -123,17 +123,40 @@ export const goodStanding = (l) => 'NOT EXISTS (SELECT 1 FROM coord_publication_
 // domainEligible: under the kind's domain now (configuration, which the database cannot see), it still publishes this
 // way (its `publication` is the publication's exposure), still accepts every agreement text the sealed consents were
 // given under (@agreements, its list as bound JSON), and every identity whose consent it requires now sealed one.
-export const domainEligible = (domain, l) => {
-  const need = { owner: `SELECT dp.owner AS rid FROM coord_projects AS dp WHERE dp.id = ${expr(`${l}.project_id`)} `
-    + 'AND dp.owner IS NOT NULL',
-  contributors: `SELECT dk.rid AS rid FROM coord_version_contributors AS dk WHERE dk.version_id = ${l}.version_id` };
-  const sealed = `FROM coord_publication_evidence AS de JOIN coord_consents AS dc ON dc.id = de.consent_id `
-    + `WHERE de.request_event = ${l}.request_event`;
-  return `(${l}.exposure = '${domain.publication}' AND NOT EXISTS (SELECT 1 ${sealed} AND dc.agreement NOT IN `
-    + '(SELECT value FROM json_each(@agreements)))'
-    + (domain.consent.length ? ` AND NOT EXISTS (SELECT 1 FROM (${domain.consent.map((c) => need[c]).join(' UNION ')}) `
-      + `AS dn WHERE NOT EXISTS (SELECT 1 ${sealed} AND dc.rid = dn.rid))` : '') + ')';
-};
+// Its three parts, each SQL over `l` (009B: the steward read of ineligible publications reports them apart,
+// coord-publication-reads.js): exposure, the domain still publishes this way; agreement, every sealed consent's text is
+// one the domain accepts now; consent_requirement, every identity whose consent the domain requires now sealed one.
+const sealedConsents = (l) => 'FROM coord_publication_evidence AS de '
+  + `JOIN coord_consents AS dc ON dc.id = de.consent_id WHERE de.request_event = ${expr(`${l}.request_event`)}`;
+export const DOMAIN_PARTS = Object.freeze({
+  exposure: (domain, l) => `${expr(`${l}.exposure`)} = '${domain.publication}'`,
+  agreement: (domain, l) => `NOT EXISTS (SELECT 1 ${sealedConsents(l)} AND dc.agreement NOT IN `
+    + '(SELECT value FROM json_each(@agreements)))',
+  consent_requirement: (domain, l) => {
+    if (!domain.consent.length) return '1';
+    const need = { owner: `SELECT dp.owner AS rid FROM coord_projects AS dp WHERE dp.id = ${expr(`${l}.project_id`)} `
+      + 'AND dp.owner IS NOT NULL',
+    contributors: `SELECT dk.rid AS rid FROM coord_version_contributors AS dk WHERE dk.version_id = ${l}.version_id` };
+    return `NOT EXISTS (SELECT 1 FROM (${domain.consent.map((c) => need[c]).join(' UNION ')}) `
+      + `AS dn WHERE NOT EXISTS (SELECT 1 ${sealedConsents(l)} AND dc.rid = dn.rid))`;
+  },
+});
+export const domainEligible = (domain, l) => `(${DOMAIN_PARTS.exposure(domain, l)} AND `
+  + `${DOMAIN_PARTS.agreement(domain, l)}`
+  + (domain.consent.length ? ` AND ${DOMAIN_PARTS.consent_requirement(domain, l)}` : '') + ')';
+
+// (009B; decided 2026-12-18, reversing 008F.4 §13.3) Integrity doubt. doubted(h): the latest recheck finding of the
+// verification row `h` (an alias) is 'uncertain', 0 or 1. integrityClear(l): no verification the publication `l` sealed
+// is doubted now. An unresolved uncertain finding makes a live publication not currently eligible: it is not served, a
+// new projection document leaves it out, its shares wait and a done one is not reopened (coord-projection.js,
+// coord-effects.js; migration 0012 restates the share rules), and a steward's 'ineligible' ending accepts it. Its
+// historical verification, its acceptance and its record are untouched; a later intact finding restores eligibility and
+// creates nothing.
+export const doubted = (h) => '((SELECT rd.outcome FROM coord_artifact_rechecks AS rd '
+  + `WHERE rd.verification_id = ${expr(`${h}.id`)} ORDER BY rd.n DESC LIMIT 1) IS 'uncertain')`;
+export const integrityClear = (l) => 'NOT EXISTS (SELECT 1 FROM coord_publication_evidence AS ie '
+  + 'JOIN coord_artifact_verifications AS ih ON ih.id = ie.verification_id '
+  + `WHERE ie.request_event = ${expr(`${l}.request_event`)} AND ${doubted('ih')})`;
 
 // Expected state (§10.1), counts that only rise, never times. The moderation revision of a version: its review
 // records (first reviews, supersessions, withdrawals), consents and consent withdrawals. The consent revision of

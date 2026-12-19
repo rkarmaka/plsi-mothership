@@ -4,11 +4,11 @@ This contract covers the shared coordination foundation of the Longevity Mothers
 roles, the codes that grant them, the credential lifecycle, and the audit of authoritative changes. COORD is versioned
 separately from WIRE v4 (§2), and this document changes no WIRE route, message, token, KV key or limit.
 
-**Status (2026-12-18, 008F.4).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
+**Status (2026-12-18, 009B).** Nothing in COORD is in production or ready for it, and this contract is ahead of the code:
 
 | | What |
 |---|---|
-| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0011 (schema version 11): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), executors and their effect types, the effect-producer registry (0010 registers the three snapshot producers), external effects, execution attempts and observations with every lifecycle rule (§4.10), project artifact source scopes, artifact verifications and the review and decision artifact evidence (§4.12), publications, their sealed evidence, projection generations and integrity rechecks (§4.13), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration and integration (§4.1, §4.7, §4.9: a domain's menus and choices, its successor policy, its requirements of a decision and its records of a decision; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; executor-credential verification, its minter and its actor check (§4.10); the outbox statement builders, used by subject and version creation, the verification request and every publication change (§4.10, §4.12, §4.13); the consent-withdrawal check of a restricted or suspended identity (§4.13); the deployment-level execution hold (§4.11); request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8); executor creation and revocation (§4.10); effect claims, attempt reports and observations, and the stewards' cancellation and requeue of effects (§4.11); the executor's execution reads and the stewards' execution report (§4.11); source scope assignment and end, the verification request, the snapshot order, the verified report and the invalidation of a verification (§4.12); publication requests and withdrawals, replacement consent, read-only integrity rechecks, the projection refresh, the projection report and observation, the share order, the relay-side projection write and the serving check over a passed KV binding (§4.13) |
+| Implemented locally, as operation libraries on no route (node:sqlite and Node WebCrypto evidence only) | migrations 0001 to 0012 (schema version 12; 0012 the 009A audit corrections, §4.13): research identities, the kind and action registries (no kind is registered), codes, role grants, kind initialization, restriction and suspension records, permanent code voids, projects, membership offers and memberships, project grants and project role codes, scientific subjects and their immutable versions with stored content and contributors (§4.7), independent reviews, exact-version consents and scientific decisions with their evidence (§4.8), executors and their effect types, the effect-producer registry (0010 registers the three snapshot producers), external effects, execution attempts and observations with every lifecycle rule (§4.10), project artifact source scopes, artifact verifications and the review and decision artifact evidence (§4.12), publications, their sealed evidence, projection generations and integrity rechecks (§4.13), and audit events with their integrity triggers, and the effective-authority views (kind and project); the static domain registration and integration (§4.1, §4.7, §4.9: a domain's menus and choices, its successor policy, its requirements of a decision and its records of a decision; no domain is registered); the storage adapter (§11, with its one exemption for scientific content); the scientific content check and digest (§4.7, §13); research-credential verification, the read-time identity check and the credential minter; executor-credential verification, its minter and its actor check (§4.10); the outbox statement builders, used by subject and version creation, the verification request and every publication change (§4.10, §4.12, §4.13); the consent-withdrawal check of a restricted or suspended identity (§4.13); the deployment-level execution hold (§4.11); request nonces, fingerprints and code digests (§10.1); the COORD secret checks; the protected-change runner (§10.1); the strict request-field check (§10.1); and the operations: bootstrap issuance, cancellation and redemption; enrollment and its recovery; steward and operator code issuance and cancellation; role-code issuance and redemption, revocation and renunciation; restriction and its lift; suspension and reinstatement; permanent self-revocation; credential rotation and its recovery; project creation; membership offers, their cancellation and acceptance, leaving and removal (§4.6); project role-code issuance, cancellation and redemption, project role revocation and renunciation (§4.3); scientific subject and version creation (§4.7); reviews, their supersession and withdrawal, consent and its withdrawal, and scientific decisions (§4.8); executor creation and revocation (§4.10); effect claims, attempt reports and observations, and the stewards' cancellation and requeue of effects (§4.11); the executor's execution reads and the stewards' execution report (§4.11); source scope assignment and end, the verification request, the snapshot order, the verified report and the invalidation of a verification (§4.12); publication requests and withdrawals, replacement consent, read-only integrity rechecks, the projection refresh, the projection report and observation, the share order, the relay-side projection write and the serving check over a passed KV binding (§4.13) |
 | Not implemented: endpoints | every public endpoint for those operations: HTTP paths, request parsing, statuses, throttling (O14). The only COORD route is `GET /coord/info`, and no route reaches an operation library |
 | Not implemented: reads | the authorized reads the endpoints need first (roles, outstanding codes, the generation, restriction revision and record ids, the live suspension id; projects, offers, memberships and the membership revision; project grants, outstanding project codes and the project-role revision; subjects, version heads, versions with their content and contributors; reviews, consents and whether each still counts, the moderation and consent revisions, the qualifying evidence and decisions), and audit reads (O13) |
 | Not implemented: kernel and services | a real Drive adapter and its protected snapshot location (§4.12, P8) and a real share adapter (§4.13, P8), a KV binding and the public read path (§4.13, P9), replacement snapshots of an accepted version (none authorized), scientific retraction, project closure, the outbox and reconciliation services, general credential recovery (§9.2), and every Gazette and Geroprotectors capability |
@@ -121,8 +121,8 @@ is.
 | State or record | Set by | Effect | Reversible |
 |---|---|---|---|
 | `active` | enrollment (§8.2) | the identity may act within its roles and restrictions | — |
-| restricted in kind *k* | an effective steward of kind *k* (§4.3) | no effective authority in kind *k* or its projects, so it counts as no steward there; every kind-scoped read and protected change in kind *k* is refused (D7). Operations on the whole identity are not kind-scoped and stay separate (§9.1) | yes, by an effective steward of kind *k* |
-| `suspended` | the operator, exceptionally (§7, §9.1) | every protected operation is refused; no effective authority anywhere | by the operator only |
+| restricted in kind *k* | an effective steward of kind *k* (§4.3) | no effective authority in kind *k* or its projects, so it counts as no steward there; every kind-scoped read and protected change in kind *k* is refused (D7), except the withdrawal of its own consent (§4.13, F14). Operations on the whole identity are not kind-scoped and stay separate (§9.1) | yes, by an effective steward of kind *k* |
+| `suspended` | the operator, exceptionally (§7, §9.1) | every protected operation is refused, except the withdrawal of its own consent (§4.13, F14); no effective authority anywhere | by the operator only |
 | `revoked` | the identity itself (§9.1) | permanent: every protected operation is refused; the id and handle stay reserved; attribution is kept | never |
 
 [008D.1, 2026-12-12] Storage (migration 0004):
@@ -197,7 +197,8 @@ Every operation that changes authoritative state verifies the following inside t
 the change:
 
 1. the token's signature, and that its `tv` equals the identity's current version;
-2. the identity's status (`active`), and every restriction that applies to the operation's scope;
+2. the identity's status (`active`), and every restriction that applies to the operation's scope (a consent withdrawal
+   admits `suspended` and a restriction too, and nothing else does: §4.13, F14);
 3. the actor's effective authority for the operation (§4.4);
 4. any guard the operation carries: last steward (§5), single use (§8), once-only initialization (§6).
 
@@ -260,7 +261,7 @@ operations (§1.3).
 |---|---|---|
 | issue a steward or reviewer role code for `kind:<k>` | an effective steward at `kind:<k>` | §4.5, §8 |
 | issue a steward or reviewer role code for `project:<p>` | an effective steward at the kind scope of *p* | §4.5, §8 |
-| revoke another identity's role at `kind:<k>`, or at a project of kind *k* | an effective steward at `kind:<k>` | last steward (§5) |
+| revoke another identity's role at `kind:<k>`, or at a project of kind *k* | an effective steward at `kind:<k>` | last steward (§5) for a kind role; a project role has no separate guard (§5) |
 | renounce one's own role | its holder | last steward (§5) |
 | restrict an identity in kind *k*, or lift the restriction | an effective steward at `kind:<k>`, never in another kind | last steward (§5) for a restriction |
 | issue an enrollment code | an effective steward of kind *k*, through their steward grant (D4); or the operator, for a registered kind not yet initialized (§6, D2) | §8 |
@@ -698,7 +699,8 @@ How a registered domain joins the shared kernel (`relay/public/_worker.js/coord-
 
     No trigger in it may bypass these boundaries;
   - domain policy, like every domain choice, has no database rule. The operation enforces it twice inside the
-    transaction, in the guard and in an independent post-condition; either alone refuses. The database enforces the
+    transaction, in the guard and in an independent post-condition; either alone refuses (for a decision's review
+    minimum, conflicts and consent requirement, the post-conditions since 009B, 009A finding L2). The database enforces the
     kernel's minimum;
   - omitting a condition from both, or defining the domain without it, commits the change. That rests on the trusted
     operation code: these checks guard against a defective check in one place, not against malicious repository
@@ -957,6 +959,13 @@ and its report, and the synthetic adapters of the tests (`relay/test/fake-provid
 **Operations.** Each change is one protected change (§10.1): exact request fields, a request nonce and fingerprint,
 the runner's checks (exact schema, registered kind, current credential), then the operation's checks in order.
 
+[008F.4, 009B] This table states 008F.2. Since then: every one of the four effect types is executable; a claim also
+refuses `publication_ineligible` (a share whose publication is not currently eligible by standing or, since 009B, by
+integrity: it waits); a share, unshare or sync no longer applicable is cancelled `inapplicable` at its claim, as a
+snapshot is; a done share, unshare or sync reopens on drift while it applies; `cancelEffect` refuses an unshare
+(`removal_mandatory`, 009B); `reissueRemoval` reissues an open mandatory removal; and `executionReport`'s attention also
+lists every open removal (009B). §4.13 states each.
+
 | Operation | Principal | Input (exactly) | Refusals after the form and the runner's | Answer | Statements |
 |---|---|---|---|---|---|
 | `claimEffect(binding, env, cred, input)` | executor | `{kind, effect_id, attempts, nonce}`: the attempt count expected | before the store: `bad_request`, `execution_held`; then `effect_not_found` (also on a replay), `effect_unsupported`, `state_changed`, `attempts_exhausted`, `effect_not_due`, `target_busy` (008F.4), `id_collision` | `{ok, replay, kind, effect_id, state, attempt}`: `claimed` with `{attempt_id, n, claimed_at, expires_at}`, or `cancelled` with `null` when no longer applicable | 7 |
@@ -1007,7 +1016,12 @@ an executor confirms it immediately before it begins an external call, sending n
   interface an executor has (refused `execution_held` while held; `executor_revoked`, `executor_expired`,
   `credential_outdated` or `effect_not_found` otherwise);
 - a fresh read (`readEffect`): the effect `claimed`, this attempt still its current one, `mine`, open, and its lease not
-  ended (a deployed executor keeps a margin for clock skew).
+  ended (a deployed executor keeps a margin for clock skew);
+- (008F.4, 009B final review and final authorization) for a share or unshare, its order (`shareOrder`, §4.13), which
+  also answers whether the effect still applies and, for a share, whether its publication is currently eligible by its
+  domain, its integrity and its sealed consenters' standing: a claim or a running lease is never authority over current
+  eligibility, so a share whose publication gained an unresolved uncertain finding, or a sealed consenter restricted,
+  suspended or revoked, after its claim makes no call (standing since 2026-12-19).
 
 The synthetic executor of the tests (`relay/test/coord-execution-synthetic.js`: `authority`, `guardedExecute`) does
 exactly this, and gives its adapter the effect's parameters from that fresh read, never from the claim's answer. The
@@ -1596,7 +1610,7 @@ of its kind or of the project, named and recorded. Authorship, membership, owner
 | `refreshProjection(binding, domains, cred, input)` | a steward of the kind | `{kind, generation, nonce}` (the latest it expects) | `bad_request`, `kind_unsupported`, `publication_unsupported`; `not_steward`, `state_changed`, `no_change` (a generation's sync is live), `id_collision` | `{ok, replay, kind, generation}` | 7 |
 | `reportProjection(binding, cred, input)` | the executor of the attempt | `{kind, effect_id, attempt_id, generation, document, nonce}` | `bad_request`; `effect_not_found`, `attempt_stale`, `not_attempt_owner`, `attempt_closed`, `evidence_mismatch` | `{ok, replay, kind, effect_id, attempt_id, generation}` | 7 |
 | `observeProjection(binding, cred, input)` | an executor holding `projection_sync` | `{kind, effect_id, attempt_id, state, generation, document, nonce}`; state `claimed` (lease ended) or `unknown` | `bad_request`; `effect_not_found`, `attempt_stale`, `state_changed`, `lease_active`, `evidence_mismatch` | `{ok, replay, kind, effect_id, attempt_id, generation}` | 9 or 7 |
-| `shareOrder(binding, domains, cred, input)` (read) | the executor of the attempt | `{kind, effect_id, attempt_id}` | `bad_request`, `kind_unsupported`, `coord_schema_mismatch`, the executor credential's, `attempt_not_held` | `{ok, kind, effect_id, attempt_id, type, expires_at, snapshot, publication_id, verification_id, applicable}`; a share applicable only if the domain also allows it now | read |
+| `shareOrder(binding, domains, cred, input)` (read) | the executor of the attempt | `{kind, effect_id, attempt_id}` | `bad_request`, `kind_unsupported`, `coord_schema_mismatch`, the executor credential's, `attempt_not_held`, `publication_ineligible` (a share that applies whose publication is not currently eligible by standing or integrity, the claim's own wait `ELIGIBLE`: no call, no report; integrity since the 009B final review, standing since its final authorization, 2026-12-19) | `{ok, kind, effect_id, attempt_id, type, expires_at, snapshot, publication_id, verification_id, applicable}`; a share applicable only if the domain also allows it now | read |
 | `writeProjection(binding, kv, domains, cred, input)` (relay side) | the executor of the attempt | `{kind, effect_id, attempt_id}` | `bad_request`, `kind_unsupported`, `coord_schema_mismatch`, the executor credential's, `attempt_not_held`, `provider_unavailable`, `readback_failed` | `{ok, kind, effect_id, attempt_id, generation, document, pointer}` | read + KV |
 | `servedProjection(binding, kv, domains, kind)` (the read path's check) | the future read path | the kind | `bad_request`, `kind_unsupported`, `publication_unsupported`, `projection_unavailable`, `coord_schema_mismatch`, `coord_unavailable` | `{ok, kind, generation, current, stale, complete, publications}`; each entry with `latest_accepted_version_id` | read + KV |
 
@@ -1632,7 +1646,7 @@ recorded (final review). The kinds of finding stay apart:
 |---|---|---|---|
 | historical verification | the verification (§4.12) | counts it while fresh | unaffected |
 | latest successful intact observation | an `intact` finding (`recheckVerification`), the same file, revision, digest and size, still protected | renews freshness | unaffected |
-| known current uncertainty: an answer that leaves integrity in doubt without establishing loss (`content_unreadable`, `metadata_inconsistent`, `protection_unconfirmed`) | an `uncertain` finding (`doubtVerification`) with its reason and no evidence | refused (`integrity_uncertain`) while it is the latest finding, however fresh the last intact one; a later intact finding resolves it | stays live and served (decided 2026-12-18): nothing ended, hidden or invalidated |
+| known current uncertainty: an answer that leaves integrity in doubt without establishing loss (`content_unreadable`, `metadata_inconsistent`, `protection_unconfirmed`) | an `uncertain` finding (`doubtVerification`) with its reason and no evidence | refused (`integrity_uncertain`) while it is the latest finding, however fresh the last intact one; a later intact finding resolves it | stays live but, while it is the latest finding, is not currently eligible (009B, decided 2026-12-18, reversing 008F.4's "stays live and served"): not served, left out of a new projection document, its shares waiting and not reopened, endable by a steward as `ineligible`; nothing ended or invalidated; a later intact finding restores it and creates nothing |
 | a pure transient provider failure (timeout, outage, rate limit: no answer about the snapshot) | nothing; the verification stays current | counts the last intact observation while within 24 hours | unaffected |
 | no intact observation within 24 hours | nothing (computed when it matters) | refused (`integrity_stale`) | stays live and served; age alone never ends a publication |
 | confirmed loss (missing, changed, revision moved, protection lost) | an invalidation (§4.12) | refused (`integrity_lost`), for good on that acceptance | ended (`integrity`) in the invalidation's own batch, with its unshares and sync |
@@ -1708,15 +1722,17 @@ equals the publication's exposure), still accepts every sealed agreement text, a
 lacks (`domainEligible`). Live consents and current verifications are not rechecked here: a consent withdrawal or an
 invalidation ends the publication in its own batch. Serving, the projection document and share execution each apply it
 now; nothing is written when it changes, so a standing change fans out to nothing. Five levels, case by case (tests
-PB15, PB16, SH12, SH13, PG14):
+PB15, PB16, SH12-SH16, PG14; for integrity UC1-UC10):
 
 | Case | 1 historical authorization | 2 current eligibility | 3 platform serving | 4 pending or in-flight effects | 5 external sharing |
 |---|---|---|---|---|---|
-| a sealed consenter restricted in the kind | live record, decision unchanged | not eligible | left out at once; the view says incomplete | a pending share waits (`publication_ineligible`, nothing written; the database refuses its attempt); a done share does not reopen; a share already in its lease may land | a shared snapshot stays readable until the corrective ending's unshare runs |
+| a sealed consenter restricted in the kind | live record, decision unchanged | not eligible | left out at once; the view says incomplete | a pending share waits (`publication_ineligible`, nothing written; the database refuses its attempt); a done share does not reopen; a claimed share whose call has not started is stopped by its pre-call read (`shareOrder`: `publication_ineligible`, no call; 009B final authorization, 2026-12-19, replacing 008F.4's "may land"); a call already under way may land and is recorded as it happened | a shared snapshot stays readable until the corrective ending's unshare runs |
 | the restriction lifted | unchanged | eligible again | served again (or after the next generation, if a refresh wrote a document without it) | a waiting share runs: its own authorization, nothing removed is recreated | unchanged; nothing re-shared that was removed |
 | a sealed consenter suspended | as restricted | not eligible | as restricted | as restricted | as restricted |
 | the suspension ended (reinstated) | unchanged | eligible again | as lifted | as lifted | as lifted |
-| a sealed consenter permanently revoked | live record until ended | not eligible, never again | left out | shares wait until the ending, then are cancelled | removed by the terminal path: a steward's `ineligible` ending, then its unshares |
+| an unresolved uncertain finding of a sealed verification (009B) | live record; verification and acceptance unchanged | not eligible | left out at once | a pending share waits; a claimed share whose call has not started is stopped by its pre-call read (`shareOrder`: `publication_ineligible`, no call; 009B final review); a call already under way may land and is recorded as it happened; a done share does not reopen | a shared snapshot stays readable until a steward's `ineligible` ending's unshares run |
+| a later intact finding | unchanged | eligible again | as lifted | as lifted | unchanged; nothing re-shared that was removed, nothing ended reopened |
+| a sealed consenter permanently revoked | live record until ended | not eligible, never again | left out | shares wait (a claimed one is stopped by its pre-call read) until the ending, then are cancelled | removed by the terminal path: a steward's `ineligible` ending, then its unshares |
 | a sealed agreement text no longer accepted (deployment) | live record | not eligible | left out at once | the pre-call read (`shareOrder`) stops a share: `inapplicable`, terminal (the claim and the database cannot see the domain) | readable until a steward's `withdrawn` ending removes it |
 | the domain's exposure changed, either way, or its consent requirement widened (deployment) | live record | not eligible (exposure must equal the publication's: fail closed) | left out at once | as for wording | as for wording |
 | a sealed consent withdrawn | ended (`consent_withdrawn`) in the withdrawal's batch | n/a (ended) | left out | pending shares cancelled at claim; unshares and the sync written atomically | removed when the unshares run |
@@ -1753,13 +1769,18 @@ parameter: every parameter is copied by kernel SQL from the publication, its sea
 **Sharing and unsharing.** A share (one per counted snapshot of a `listing_with_files` publication) makes that exact
 protected snapshot readable by anyone; an unshare removes every public permission from it. A snapshot belongs to one
 verification of one version, and a version has at most one live publication, so the only legitimate public readers of
-a snapshot are that publication's; removing every public permission cannot take away access a current publication
-needs. Applicability at claim (coord-effects.js `APPLICABLE`, and 0011's attempt rule): a share while its publication is
-live and its verification current; an unshare once its publication has ended and no live publication counts the
-verification; otherwise cancelled (`inapplicable`), with no attempt. A share of a live publication not eligible by
+a snapshot are that publication's, and only while it exposes files; removing every public permission cannot take away
+access a current publication exposing files needs. Applicability at claim (coord-effects.js `APPLICABLE`, and the
+attempt rule of 0011 as replaced by 0012): a share while its publication is live and its verification current; an
+unshare once its publication has ended and no live publication exposing files counts the verification (009B, 009A
+finding C1: a listing-only replacement needs no file access, so it no longer cancels the removal); otherwise cancelled
+(`inapplicable`), with no attempt. A share of a live publication not eligible by
 standing waits (`WAITS`: `publication_ineligible`, nothing written; 0011's attempt rule refuses it too, and a done one
 does not reopen); the pre-call read adds the domain now (`shareOrder`: a share it no longer allows is not executed,
-`inapplicable`). One operation per target in flight (`FREE`): a
+`inapplicable`) and applies the claim's own wait again (`ELIGIBLE`: integrity since the 009B final review, standing
+since its final authorization, 2026-12-19): a share whose publication has an unresolved uncertain finding or a sealed
+consenter restricted, suspended or revoked is refused `publication_ineligible` however early it was claimed (no call, no
+report, an observation after the lease, then it waits). One operation per target in flight (`FREE`): a
 share waits for any share or unshare of its snapshot claimed or unknown, and for a blocked unshare (the removal
 direction goes first); an unshare waits only for a share in flight. A stale share never restores withdrawn material: it
 is cancelled at claim, or its pre-call read (`shareOrder`) says it no longer applies and no call is made (`inapplicable`
@@ -1846,7 +1867,9 @@ and 25 unshares and one sync at most.
   (live counted consents of participants in good standing; the acceptance's current verifications, one per reference,
   each observed intact within 24 hours with no uncertain finding latest), at the generation its event wrote; one live
   per version and per subject; ended once, by an allowed ending event at its generation (`ineligible` only while a
-  sealed consenter is not in good standing); generations monotonic per kind; no consent withdrawal or invalidation
+  sealed consenter is not in good standing or, since 0012, a sealed verification's latest finding is uncertain; a
+  supersession only by a request event that has opened no publication and ended no other, 0012); at least one sealed
+  consent (0012); generations monotonic per kind; no consent withdrawal or invalidation
   while a live publication counts it; no revoked consenter's withdrawal; replacement consent only to the latest accepted
   version; share and unshare scope through their publication; the removal-only exception; claim-time applicability,
   standing for a share's attempt and reopening, and one operation per target; a generation's sync done or present only
@@ -1872,14 +1895,104 @@ migration file); P2 (concurrent requests, withdrawals and claims of one target);
 listing, creation and deletion by id, duplicates, lost answers, landing after the client gave up, propagation of a
 removal, that only the service account can change a snapshot's permissions); P9 for KV (put and get, pointer
 propagation, list by prefix, no conditional write, stale reads at the edge); the read path itself, reading the primary;
-the restore runbook; executor credential custody; (final review) a steward-facing read of live publications not
-currently eligible, bounded and paginated, so the corrective ending is found and run per publication; a deployment that
-narrows a domain (a removed agreement text, a narrower exposure, a wider consent requirement) holds execution and has
-stewards end the affected publications (`withdrawn`) first, since the claim and the database cannot see a domain (a
-changed exposure, either way, leaves existing publications out until they are published anew); the
+the restore runbook; executor credential custody; an endpoint for the steward read of live publications not currently
+eligible (local since 009B: `ineligiblePublications`, §4.13); a deployment that narrows a domain (a removed agreement
+text, a narrower exposure, a wider consent requirement) has stewards end the affected publications first, found by that
+read (`withdrawn`), since the claim and the database cannot see a domain; it then lets their unshares run (a deployment
+holding execution lifts the hold for them) and confirms every removal done, reissuing any that failed, before
+republishing (009B: an unshare is now inapplicable only while a live publication exposing files counts its
+verification, so a listing-only republication no longer cancels it; a changed exposure, either way, still leaves
+existing publications out until they are published anew); the
 recheck adapter's classification of intact, uncertain, transient and definitive answers (P8); every earlier platform,
 primary-read, authorized-read, pagination, throttling, retention, restore, credential-custody and operator-runbook
 requirement.
+
+**009B corrections (009A audit, decided 2026-12-18; migration 0012).** Local, node:sqlite evidence only.
+
+- *Exposure narrowing (C1).* An unshare is inapplicable only while a live publication exposing files counts its
+  verification (`APPLICABLE`, 0012's attempt and reopening rules). A publication republished as a listing after its
+  domain was narrowed no longer cancels the earlier publication's unshares, which run and remove public access.
+- *Mandatory removals (H1).* An unshare is a mandatory removal: `cancelEffect` refuses it (`removal_mandatory`), and
+  0012 lets an unshare become cancelled only at its claim, as inapplicable, while a live publication exposing files
+  counts its verification. Five attempts per effect and the database's 20 are unchanged, but exhausting an effect never
+  ends the obligation: a removal is open when its outcome is settled (failed, cancelled, or blocked with its attempts
+  spent), removal is still required, and no other unshare carries it (coord-effects.js `REMOVAL`; decided by structure,
+  never by creation times, at the 009B final review): it has not been reissued, no later ending (a publication of a
+  greater `closed_gen`, the kind's unique per-event generation) wrote an unshare of the snapshot, and no other unshare
+  of the snapshot is outstanding (pending, claimed, unknown, or blocked with attempts left) in any order. A done unshare
+  meets the obligation only as the reissue of it or as a later ending's: one of an earlier ending, or merely of the same
+  second, proves nothing about access exposed after it. So each snapshot has at most one open removal, the head of the
+  latest ending's chain. `executionReport`'s attention lists every open removal, and an effective steward of the kind
+  reissues one with `reissueRemoval` (`removal_reissue`, 5 statements): a new unshare copying the old one's scope,
+  snapshot and evidence identity, pending, with its own attempts; the old one stays, with its attempts and observations,
+  as history. Refusals after the runner's: `not_steward`, `effect_not_found`, `removal_unsupported` (not an unshare),
+  `removal_satisfied` (done), `removal_unresolved` (pending, claimed or unknown: let it run or observe it; blocked with
+  attempts left: requeue it), `removal_not_required` (a live publication exposing files counts it: that access is
+  authorized), `removal_outstanding` (another unshare carries it, as above), `id_collision`; and `execution_held` before
+  the store. 0012 restates the scope, the settled outcome, the requirement, the carrying and the steward grant
+  (`coord_effects_reissue_matches`).
+- *Integrity uncertainty (H2, reversing 008F.4's "stays live and served").* While a verification a live publication
+  sealed has an unresolved uncertain finding (its latest), the publication is not currently eligible
+  (coord-eligibility.js `integrityClear`): `servedProjection` does not serve it and `writeProjection` leaves it out of a
+  new document; its pending shares wait (`publication_ineligible`) and its done shares are not reopened (0012 restates
+  both); a steward may end it as `ineligible` (0012 accepts that reason for it), which unshares its files. Its
+  verification, acceptance and record are untouched. A later intact finding restores eligibility and creates nothing:
+  a waiting share then runs under its own authorization, serving resumes against the database at once, and a new
+  generation's document (a steward's `projection_refresh` or any later ending) completes the projection. A claim or a
+  running lease never overrides current eligibility (009B final review): a share claimed before the finding whose
+  call has not started is stopped by its pre-call read (`shareOrder` refuses `publication_ineligible`; no call, no
+  report; after its lease an observation finds nothing made, and the share then waits). A call already under way when
+  the finding is recorded may still land: it is recorded as it happened (`unknown`, then observed), the publication is
+  not served, and the corrective ending removes it. The pre-call read narrows the race and cannot remove it. Access
+  granted before the finding stays until that corrective ending: the steward read below reports it; a later intact
+  finding never reopens an ended publication or recreates a removed permission.
+- *Standing at every new share call (009B final authorization, 2026-12-19, superseding 008F.4's "a standing change
+  during a lease is treated as after completion" for external operations not yet started).* Current publication
+  eligibility applies to every new external share call, and a claim or an unexpired lease never overrides an
+  ineligibility established after it. `shareOrder` reads the claim's own wait (`ELIGIBLE`: every sealed consenter
+  active and unrestricted in the kind, and no sealed verification doubted), so a share claimed while eligible makes no
+  provider call once a sealed consenter is restricted, suspended or permanently revoked (`publication_ineligible`, no
+  write, no report; after its lease an observation finds nothing made and the share waits at its claim). A consent
+  withdrawal or a termination (the publication ended) and the domain now (unsupported agreement text, exposure,
+  consent requirement) keep answering `inapplicable`, a terminal failure of that effect, and outrank the wait.
+  Temporary and permanent stay distinct: a standing change ends no publication record and writes nothing; restored
+  while the publication is live, a waiting share runs under its own authorization and nothing is created; a revocation
+  waits for a steward's corrective `ineligible` ending, which cancels it; nothing ended reopens and no removed
+  permission is recreated. An external operation already under way may still complete: its observed outcome is recorded
+  as it happened (a lost answer stays `unknown` until observed), serving leaves the publication out,
+  `ineligiblePublications` lists it, and the corrective ending's unshares remove it. The fresh read narrows the race
+  between the read and the provider call and cannot remove it. Tests SH12, SH14-SH16, UC10.
+- *Steward discovery (release gate A).* `ineligiblePublications(binding, domains, cred, {kind, grant_id, after})`
+  (coord-publication-reads.js): one batch of reads, scoped by the exact steward grant named (a kind grant reads the
+  kind, a project grant its project), of the live publications not currently eligible, each with its ids, exposure,
+  opening time and generation, its reasons from a fixed list (`agreement`, `consent_requirement`, `exposure`,
+  `integrity_uncertain`, `standing`, never which identity or how) and the `end_reason` its corrective ending accepts
+  (`ineligible` for standing or integrity, else `withdrawn`); keyset pages of 25 with `next`. Refusals: `bad_request`,
+  `kind_unsupported`, `coord_schema_mismatch`, the credential's, `not_steward`. It writes nothing; it must read the
+  primary database.
+- *Supersession ending (M2).* 0012's ending rule refuses a supersession by a request event that has opened a
+  publication or ended another, so a raw UPDATE OR REPLACE can neither misattribute a supersession nor delete the row
+  the request really superseded.
+- *Consent (decided 2026-12-18).* `defineDomain` refuses a publishing domain whose consent list is empty; a request also
+  needs a nonempty required-consenter set (`consent_required`, post-condition `consents >= 1`), and 0012 refuses a
+  publication sealing no consent.
+- *Runner (M1, L3).* Lower-bound time checks are declared (§10.1 Time); a spec naming a table quoted or with a schema
+  prefix is refused before anything is sent. The one-second reading only classifies a refusal: it applies when the
+  guard wrote no event, no event of this attempt exists, every check holds at the diagnosis's own reading, and a
+  declared lower-bound check fails one second earlier; the first such check's refusal is the answer. The guard, and so
+  every authorization and time condition, uses its own reading unchanged; upper bounds (credential and code expiry, a
+  lease still running for a report) are never read early; a committed change is answered from its event's own time;
+  two seconds or more between the guard and the diagnosis stay `coord_inconsistent`; a failed store call stays
+  `outcome_unknown`. The diagnosis is a read.
+- *Decisions (L2).* The review minimum, the domain's conflicts (reviewers and decider) and the consent requirement are
+  restated as post-conditions over the stored evidence.
+- *Verification (final authorization, 2026-12-19; node:sqlite and synthetic providers only).* Relay 798 tests and the
+  same 798 with every trigger recreated in reverse order (254); Mother Python 243; schema 12, migrations 0001-0011
+  byte-identical to `65db793`; fresh sequential migrations 0001-0012; three complete lifecycles; largest measured
+  transaction 13 statements (limit 16). `shareOrder` stays one batch of two reads and writes nothing. SH12, SH14 and
+  UC10 fail against the integrity-only `shareOrder` and pass now. Nothing ran on workerd, deployed D1, Workers, Drive
+  or KV, and no Worker bundle was built: esbuild was not available offline. A static import inspection shows the
+  deployable Worker's closure (15 modules from `index.js`, no dynamic import) reaches no COORD operation library.
 
 ## 5. Last-steward protection (ID-2) [POLICY]
 
@@ -2347,8 +2460,10 @@ bodies, user-agent strings or any other personal information the event does not 
   its digest (framing below). A matching nonce alone is not a replay: the fingerprint must match too, or the request
   is refused as `request_reused`. Request identification is separate from enrollment recovery (§9.4): different
   nonces and digests.
-- **Principals [POLICY, 2026-12-11; operator 2026-12-12].** A change acts as one of four principals, and each runs only
-  its own actions. A research credential (the actor is its research id) runs any registered action except those
+- **Principals [POLICY, 2026-12-11; operator 2026-12-12; executor 008F.1; withdrawal check 008F.4].** A change acts as
+  one of four principals, besides an executor credential (`effect_claim`, `effect_report`, `effect_observe` only,
+  fingerprint principal `executor:<id>`, §4.10) and a research credential's withdrawal check (`consent_withdraw` only,
+  §4.13 F14), and each runs only its own actions. A research credential (the actor is its research id) runs any registered action except those
   below; its operation adds the role authority (§3.4 step 3). The bootstrap secret (actor `bootstrap`) runs
   `bootstrap_issue` and `bootstrap_cancel` only (§6). An enrollment carries no credential (§8.2), runs `enroll` only and
   acts as the identity it creates. The operator's secret (actor `operator`, §9.1) runs `suspend` and `reinstate` only,
@@ -2522,10 +2637,17 @@ bodies, user-agent strings or any other personal information the event does not 
   are diagnostics: they report `inconsistent` and never claim that the event proves the change.
 - **Time.** The guard reads the service clock once (`unixepoch()`) and stores it as the event's `at`; the integrity
   rules compare stored times only. The diagnosis reuses that reading when the change applied. When the guard refused,
-  the diagnosis reads the clock again, so a guard checks time only as an upper bound (an expiry, `expires_at >
-  now`), which a later reading cannot turn back into a pass. A lower bound could flip, and the runner reports that as
-  `inconsistent`, never as a reason it makes up and never as a pass. A diagnosis authorizes nothing. A code redeems
-  only strictly before its `expires_at`.
+  the diagnosis reads the clock again. A guard checks time as an upper bound (an expiry, `expires_at > now`), which a
+  later reading cannot turn back into a pass, or (009B, 009A finding M1) as a declared lower bound (`lower: true`: a
+  retry time reached, a lease ended, an executor expired out of a quota), which can turn true one second later, as D1
+  reads the clock once per statement. The diagnosis reads each lower-bound check also at the clock one second earlier:
+  a guard refusal that reading explains answers that check's own refusal; a guard refusal no reading explains is
+  `inconsistent`, never a reason the runner makes up and never a pass. Precisely (009B final review): the earlier
+  reading is consulted only when the guard wrote no event, no event of this attempt exists, and every check holds at
+  the diagnosis's own reading; the first declared lower-bound check that fails one second earlier then gives the
+  refusal. It explains one second only (two or more stay `inconsistent`); the guard's own reading decides every
+  condition, upper bounds are never read early, and a store failure stays unknown. A diagnosis authorizes nothing. A
+  code redeems only strictly before its `expires_at`.
 - [VERIFY, P1, P2] The local evidence is node:sqlite. Deployed D1 must confirm: triggers, including a BEFORE INSERT
   rule that runs before conflict resolution; views with INSTEAD OF triggers, and the `changes` D1 reports for an
   INSERT into one (node:sqlite: 0; any other count would read a refused change as `unguarded_effect`); partial
@@ -2546,7 +2668,7 @@ ASCII(domain) || 0x00 || for each field, in order: uint32 big-endian (UTF-8 byte
 | request key | `coord/v1/request-key` | the request nonce | the relay |
 | recovery commitment | `coord/v1/recovery-commitment` | the recovery nonce | the client, for the enrollment request; the relay, to check a recovery |
 | code digest | `coord/v1/code` | the whole code text | the relay |
-| request fingerprint | `coord/v1/request-fingerprint` | the action; the principal (a research id, `bootstrap`, `enrollment` or `operator`); the scope (`identity` or `kind:<kind>`); then, for each parameter in ascending order of name, its name and its typed value | the relay |
+| request fingerprint | `coord/v1/request-fingerprint` | the action; the principal (a research id, `bootstrap`, `enrollment`, `operator` or, since 008F.1, `executor:<id>`); the scope (`identity` or `kind:<kind>`); then, for each parameter in ascending order of name, its name and its typed value | the relay |
 
 - The domain contains no zero byte and carries the version. A change to the framing or to a digest's fields gets a
   new domain and never reuses an old one. The fields fill the rest of the input, so their number needs no prefix,
@@ -2700,7 +2822,9 @@ canon-v1, never carried over.
 - Losing a credential never transfers project ownership automatically. Ownership succession and recovery are
   DEFERRED.
 - Detailed conflict-of-interest rules are left to the later Gazette review (DOMAIN).
-- [008E.3, local] The shared kernel enforces these rules for every kind (§4.8). A Gazette-shaped synthetic domain
+- [008E.3, local] The shared kernel enforces these rules for every kind (§4.8) whose domain requires consent; since 009B
+  (decided 2026-12-18) every publishing domain does, and every publication seals at least one consent; a domain that
+  never publishes may require none. A Gazette-shaped synthetic domain
   (one review, live and former members excluded, the owner's consent) shows them; no Gazette domain is registered.
 - This contract implements no Gazette capability. Members, membership codes, candidates, the consent flow,
   publication, withdrawal and Drive access are all DOMAIN.
@@ -2731,6 +2855,9 @@ No external resource or live test is authorized by this contract.
 | P9 (008F.4 items, before any KV binding or public read): put and get of a key, a pointer's propagation time and stale edge reads; list by prefix for cleanup; no conditional write or compare-and-swap (assumed absent); about one write per second per key; withdrawn listings never served in probe reads | the projection and its read path (§4.13) |
 | P1, P2 (008F.4 items): the 0011 rules on deployed D1 (window functions inside `INSERT … SELECT … UNION ALL`, triggers reading `unixepoch()`, the replaced and dropped triggers in one migration file, partial unique indexes over `ended_at` and `generation`); the 13-statement request aborting at every position; concurrent requests, withdrawals and claims of one target committing at most one; the projection reads and the read path reading the primary | publication (§4.13) |
 | Endpoint requirements (008F.4): the public read path through the serving check only, reading the primary, never serving a document by itself, passing on `stale` and `complete`; throttling and caching that never serve a withdrawn or ineligible listing beyond the platform's stated propagation; (final review) a steward-facing, bounded and paginated read of live publications not currently eligible (for the corrective ending), and the published version shown apart from the latest accepted one | the read path and steward reads (§4.13) |
+| P1, P2 (009B items): the 0012 rules on deployed D1 (five triggers replaced and three added in one migration file; correlated scalar subqueries over `coord_artifact_rechecks` with `ORDER BY … LIMIT 1` inside triggers; the replaced execution shape rule); the reissue (5 statements) and the corrective endings aborting at every position; concurrent reissues of one removal committing at most one; the per-statement clock behind lower-bound checks (§10.1) | removals, integrity eligibility, supersession endings (§4.13) |
+| Endpoint requirements (009B): an endpoint for `ineligiblePublications` (primary read, its keyset cursor, throttling) and for `reissueRemoval`; monitoring of open removals and of unresolved uncertain findings | publication safety (§4.13) |
+| Operations (009A finding L8, a mandatory private-pilot prerequisite; 009B final authorization, 2026-12-19): executor credential custody; scientific steward credentials and executor credentials held separately; an inventory of every credential holder; revocation and incident procedures, including another steward revoking at once the executors held by a restricted, suspended or revoked steward; removal verification independent of the executor that reports it (an executor's report or observation of a removal does not by itself prove that the provider removed the access) | any private pilot (§4.10, §4.13) |
 | Restore rehearsal under the execution hold | production activation of execution (§4.10, F17) |
 | P0: production Gazette state (read-only) | Gazette migration; needs separate authorization |
 | canon-v1 on workerd or deployed Workers | the first route that uses canon-v1 (§13) |
@@ -3239,3 +3366,14 @@ repository (`plsi-investigations/consolidation-06/008F-phase-a-decisions.md`).
 | Final review: known integrity uncertainty is recorded as an `uncertain` finding (reasons `content_unreadable`, `metadata_inconsistent`, `protection_unconfirmed`) that refuses new publication until a later intact finding (`integrity_uncertain`); pure transients record nothing; findings name their expected count; a live publication stays live and served | §4.13 |
 | Final review, taken as narrow corrections of approved policy: authoritative serving (exact entries only, `complete`, the document's form); the document leaves ineligible publications out; the pre-call read applies the domain; served entries name the latest accepted version | §4.13 |
 | Taken in the task, for review: publication authority by an exact effective steward grant only (the task's rule that ownership gives none; F11's `owner` entry not built); every consent withdrawal and invalidation carries the ending statements (11, writing nothing when no publication counts them); the database refuses a withdrawal or invalidation while a live publication counts it, and a revoked consenter's withdrawal; an unshare removes every public permission of its exact snapshot, applying only when no live publication counts it; one operation per snapshot and one generation's sync per kind in flight (`target_busy`); a share no longer applying before its call fails `inapplicable` (new terminal code; `target_missing` too); a generation's sync succeeds only through `reportProjection`; syncs of LABELLED producers keep no generation; the consent withdrawal's and invalidation's answers name the publication ended | §4.13 |
+
+**Decisions for 009B (the 009A decisions of 2026-12-18 and the final authorization of 2026-12-19).** The record is
+kept outside this repository (`plsi-investigations/consolidation-06/009B-audit-corrections-record.md`); the 008F.4
+rows above stay as decided then.
+
+| Decision | Recorded in |
+|---|---|
+| Final authorization: current publication eligibility applies to every new external share call; a claim or an unexpired lease never overrides a later established ineligibility (integrity uncertainty, a sealed consenter's restriction, suspension or revocation, consent withdrawal, termination, unsupported wording, domain or exposure changes). Supersedes the 008F.4 row "a standing change during a lease is treated as after completion" for operations not yet started; an operation already under way may complete, recorded as observed, with the existing corrective path; temporary ineligibility ends no publication | §4.13 (009B corrections) |
+| Final authorization: removal recovery as built (explicit predecessors, ordering by ending generation, no branching reissue chains, no reissue while another applicable removal is unresolved, one open removal per snapshot, 5 attempts per effect and 20 structural, the 5-statement reissue, every effect and attempt kept); no automatic indefinite retry | §4.13 (009B corrections) |
+| Final authorization: the one-second-earlier refusal diagnostic, only for a confirmed noncommit under its stated conditions; it never changes a mutation's time, weakens expiry, hides an unknown outcome or misclassifies a commit | §10.1 Time; §4.13 (009B corrections) |
+| Final authorization: L1, L4, L6 and L8-L11 deferred as documented; L8's operational controls are a mandatory private-pilot prerequisite | §15 |

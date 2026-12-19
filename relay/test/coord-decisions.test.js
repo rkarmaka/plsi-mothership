@@ -926,3 +926,97 @@ test('DC22 evidence capacity: every consent a domain can require and every quali
   const k3 = (await applied(decide(v3, named, consents3))).decision_id;
   assert.deepEqual([decisionOf(d1, v3).reviews, evidenceOf(d1, k3).filter((e) => e.review_id).length], [25, 25]);
 });
+
+// (009B; 009A finding L2) The domain's acceptance policy is stated twice (COORD §4.9): with the guard's consent, review
+// minimum or conflict check made always true, the decision's own post-conditions abort an acceptance that breaks it,
+// before commit, nothing written.
+test('DC23 an acceptance breaking the domain\'s consent requirement, review minimum or conflicts aborts before commit when the guard omits the check', async () => {
+  const syn = await import('./coord-synthetic.js');
+  const hit = { n: 0 };
+  const forcing = (d1, ...patterns) => syn.rewriting(d1, (sql) => {
+    if (!sql.startsWith('INSERT INTO coord_events')) return sql;
+    hit.n += 1;
+    return patterns.reduce((s, p) => syn.withoutCheck(p)(s), sql);
+  });
+  // syn_owned: the owner's consent; none given.
+  const d1 = await syn.world();
+  const p = await syn.project(d1, syn.B);
+  const v = (await syn.applied(syn.subjectS(d1, syn.B, p, syn.doc({ title: 'dc23 a' })))).version_id;
+  const gD = await syn.appoint(d1, syn.A, syn.D, 'reviewer', syn.K.owned);
+  await syn.applied(syn.reviewR(d1, syn.D, p, v, gD));
+  let before = d1.dump();
+  const a = await syn.decideD(d1, syn.A, p, v, d1.grants.owned, { consents: [],
+    binding: forcing(d1, /AS need WHERE NOT EXISTS/, /json_each\(\?\d+\)\) = \(SELECT count/) });
+  assert.equal(hit.n, 1);
+  assert.equal(a.internal.outcome, 'unknown', JSON.stringify(a.external));
+  assert.equal(d1.dump(), before);
+  // syn_open: two reviewers; one given.
+  const p2 = await syn.project(d1, syn.S, syn.K.open);
+  await syn.member(d1, syn.S, p2, syn.C, syn.K.open);
+  const v2 = (await syn.applied(syn.subjectS(d1, syn.C, p2, syn.doc({ title: 'dc23 b' }), { kind: syn.K.open }))).version_id;
+  const gO = await syn.appoint(d1, syn.S, syn.D, 'reviewer', syn.K.open);
+  await syn.applied(syn.reviewR(d1, syn.D, p2, v2, gO, { kind: syn.K.open }));
+  before = d1.dump();
+  hit.n = 0;
+  const b = await syn.decideD(d1, syn.S, p2, v2, d1.grants.open, { kind: syn.K.open,
+    binding: forcing(d1, /count\(DISTINCT reviewer\)/) });
+  assert.equal(hit.n, 1);
+  assert.equal(b.internal.outcome, 'unknown', JSON.stringify(b.external));
+  assert.equal(d1.dump(), before);
+  // syn_owned excludes live members: a member's review counted with the conflict and equality checks omitted.
+  const p3 = await syn.project(d1, syn.B);
+  await syn.member(d1, syn.B, p3, syn.E);
+  const v3 = (await syn.applied(syn.subjectS(d1, syn.B, p3, syn.doc({ title: 'dc23 c' })))).version_id;
+  const gE = await syn.appoint(d1, syn.A, syn.E, 'reviewer', syn.K.owned);
+  const forcedReview = await syn.reviewR(d1, syn.E, p3, v3, gE, { binding: syn.rewriting(d1, (sql) => (sql.startsWith(
+    'INSERT INTO coord_events') ? syn.withoutCheck(/coord_memberships AS xm/)(sql) : sql)) });
+  // The forced review commits (the runner then reports the guard and its diagnosis disagreeing, as for any defective
+  // guard); it is only this test's setup: the decision that would count it is what is under test.
+  assert.equal(forcedReview.internal.outcome, 'inconsistent');
+  assert.equal(syn.count(d1, 'coord_reviews', `version_id = '${v3}'`), 1);
+  await syn.applied(syn.consentC(d1, syn.B, p3, v3));
+  before = d1.dump();
+  hit.n = 0;
+  const w = syn.get(d1, 'SELECT id FROM coord_reviews WHERE version_id = ?1', v3).id;
+  const c = await syn.decideD(d1, syn.A, p3, v3, d1.grants.owned, { reviews: [w],
+    binding: forcing(d1, /coord_memberships AS xm/, /json_each\(\?\d+\)\) = \(SELECT count/, /count\(DISTINCT reviewer\)/) });
+  assert.equal(hit.n, 1);
+  assert.equal(c.internal.outcome, 'unknown', JSON.stringify(c.external));
+  assert.equal(d1.dump(), before);
+});
+
+// (009B; 009A finding L2) The consent requirement's post-condition also checks the agreement text: a consent given
+// under a text the domain no longer accepts, counted only because the guard's consent checks were made always true,
+// aborts the acceptance before commit.
+test('DC24 an acceptance counting a consent under an agreement text the domain no longer accepts aborts before commit when the guard omits the check', async () => {
+  const syn = await import('./coord-synthetic.js');
+  const { defineDomain, registry } = await import('../public/_worker.js/coord-domains.js');
+  const { decideVersion } = await import('../public/_worker.js/coord-decisions.js');
+  const o = syn.OWNED;
+  const NARROWED = registry(defineDomain({ kind: o.kind, ownership: o.ownership, create: o.create, offer: o.offer,
+    remove: o.remove, author: o.author, attribution: o.attribution, artifacts: o.artifacts, reviews: o.reviews,
+    conflicts: o.conflicts, consent: o.consent, agreements: [syn.AGREEMENT], after_rejection: o.after_rejection,
+    requires: o.requires, records: o.records, publication: o.publication, listing: o.listing }));
+  const d1 = await syn.world();
+  const p = await syn.project(d1, syn.B);
+  const v = (await syn.applied(syn.subjectS(d1, syn.B, p, syn.doc({ title: 'dc24' })))).version_id;
+  const gD = await syn.appoint(d1, syn.A, syn.D, 'reviewer', syn.K.owned);
+  await syn.applied(syn.reviewR(d1, syn.D, p, v, gD));
+  await syn.applied(syn.consentC(d1, syn.B, p, v, { agreement: syn.OLD_AGREEMENT }));
+  const input = { kind: syn.K.owned, project_id: p, version_id: v, outcome: 'accept', reason: '', grant_id: d1.grants.owned,
+    rev: syn.modRev(d1, v), reviews: syn.okReviews(d1, v, syn.A), consents: syn.liveConsents(d1, v), artifacts: [],
+    nonce: syn.nonce() };
+  const honest = await decideVersion(d1, NARROWED, await syn.cred(syn.A), input);
+  assert.equal(honest.external.error, 'state_changed', 'the old text is not counted');
+  let hit = 0;
+  const forced = syn.rewriting(d1, (sql) => {
+    if (!sql.startsWith('INSERT INTO coord_events')) return sql;
+    hit += 1;
+    return [/AS need WHERE NOT EXISTS/, /json_each\(\?\d+\)\) = \(SELECT count/].reduce((s, q) => syn.withoutCheck(q)(s), sql);
+  });
+  const before = d1.dump();
+  const out = await decideVersion(forced, NARROWED, await syn.cred(syn.A), { ...input, nonce: syn.nonce() });
+  assert.equal(hit, 1);
+  assert.equal(out.internal.outcome, 'unknown', JSON.stringify(out.external));
+  assert.equal(d1.dump(), before);
+});

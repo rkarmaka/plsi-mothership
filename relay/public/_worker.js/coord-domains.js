@@ -48,7 +48,8 @@
 //                the kind's public projection) or 'listing_with_files' (also each counted snapshot shared for reading;
 //                only where artifacts are 'referenced'). Who publishes is not a choice: an identity acting under an
 //                exact effective steward grant covering the project (decided 2026-12-18; authorship, membership and
-//                ownership never publish), and a publication counts the current consent the domain requires
+//                ownership never publish), and a publication counts the current consent the domain requires; a
+//                publishing domain's consent list is never empty (009B, decided 2026-12-18)
 //   listing      (008F.4) the top-level text fields of a version's content its projection entry shows: 0 to 4 distinct
 //                names of [a-z0-9_] (1 to 32, starting with a letter, never 'artifacts'); none when publication is
 //                'none'. Everything else of the content, every review and every consent detail stays unprojected
@@ -176,6 +177,13 @@ export function defineDomain(def) {
     'listing: distinct top-level field names');
   if (listing.length > MAX_LISTING || (def.publication === 'none' && listing.length)) {
     throw new TypeError(`listing: at most ${MAX_LISTING} fields, none when publication is 'none'`);
+  }
+  // (009B, decided 2026-12-18) A publishing domain names whose consent each publication needs, so every publication
+  // seals at least one consent (coord-publications.js consent_required; migration 0012): the owner of an owner-led
+  // project always exists, and a version always has its creator as a contributor. A domain that never publishes may
+  // name nobody.
+  if (def.publication !== 'none' && !lists.consent.length) {
+    throw new TypeError('consent: a publishing domain names whose consent a publication needs');
   }
   if (def.publication === 'listing_with_files' && def.artifacts !== 'referenced') {
     throw new TypeError("listing_with_files needs artifacts 'referenced'");

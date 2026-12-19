@@ -2705,6 +2705,92 @@ The contract is COORD §4.13; these are implementation notes. Nothing calls Driv
 - **Evidence class.** node:sqlite and Node WebCrypto only; the synthetic providers' behaviour is an assumption (P8,
   P9). Nothing ran on workerd, deployed D1, Drive or KV; concurrency is serialized transactions only (P2).
 
+## Audit corrections (009B)
+
+Migration 0012 (schema version 12; precondition exactly version 11; 0001 to 0011 byte for byte) and one new library on
+no route, `coord-publication-reads.js`. The contract is COORD §4.13 ("009B corrections") and §10.1 (Time); these are
+implementation notes for the 009A audit findings C1, H1, H2, M1, M2, M3, L2, L3 and the consent decision of
+2026-12-18.
+
+- **0012.** Action `removal_reissue` and its producer (`snapshot_unshare`). Replaced by name, each its predecessor with
+  only the stated edits (AC2 pins them): 0009's `coord_events_execution_shape` (the reissue names an effect, by a
+  steward), and 0011's `coord_effects_publication_scope` (an unshare from a reissue), `coord_effect_attempts_publication`
+  and `coord_effects_reopen_applicable` (an unshare inapplicable only under a live publication exposing files; a share
+  waits while a sealed verification is doubted) and `coord_publications_end_matches` (a supersession event used once;
+  `ineligible` also while doubted). New: `coord_effects_reissue_matches`, `coord_effects_removal_kept`,
+  `coord_publications_consented`. AC1 pins the objects.
+- **Removals.** coord-effects.js: `EXPOSED` counts only `listing_with_files` publications; `REMOVAL` (resolved, needed,
+  carried) and `removalOpen`; `REISSUE` is the reissue's one statement and its posts. coord-effect-controls.js:
+  `cancelEffect` refuses unshares (`removal_mandatory`); `reissueRemoval` (5 statements). coord-effect-reads.js:
+  attention adds open removals.
+- **Integrity.** coord-eligibility.js: `doubted` (moved from coord-rechecks.js, same SQL) and `integrityClear`, used by
+  serving and the projection document (coord-projection.js), share eligibility (`ELIGIBLE`, hence `WAITS` and
+  `REOPENABLE`) and the `ineligible` ending (coord-publications.js). `domainEligible` is split into `DOMAIN_PARTS`,
+  composing the same SQL text.
+- **Steward read.** `ineligiblePublications` (coord-publication-reads.js), keyset pages of 25 over the publication id.
+- **Runner.** coord-op.js: checks may declare `lower: true` (the claim's `effect_not_due`, both observations'
+  `lease_active`, the executor quota); the diagnosis reads them also one second earlier, and a refusal that explains
+  answers the check's own error. Spec SQL with a double quote or a `main.`/`temp.` prefix is a TypeError.
+- **Consent.** coord-domains.js refuses a publishing domain with no consent; coord-publications.js adds
+  `consent_required` and the post-condition `consents >= 1`. coord-decisions.js restates the review minimum, conflicts
+  and consent requirement as post-conditions.
+- **Tests.** New: coord-removals (RM1-RM14), coord-uncertainty (UC1-UC10), coord-publication-reads (IR1-IR4),
+  coord-clock (CK1-CK10), coord-audit-rules (AC1-AC3); added PM10, PM11, DM10, DC23, DC24, U7, SH14-SH16. Existing tests
+  changed only where the correction changed behaviour or shape (SH12: the final authorization below): schema 12 probes
+  and version lists, action, producer and migration lists, the C11 module list, PM1 pinning its prefix, and IG9, whose
+  uncertain-finding assertion follows the reversed decision.
+- **Evidence class.** node:sqlite and Node WebCrypto only; nothing ran on workerd, deployed D1, Drive or KV.
+
+Final review corrections (009B, decided 2026-12-18):
+
+- **Pre-call sharing applicability.** coord-shares.js `shareOrder` reads the share's publication's integrity
+  (`integrityClear`) too: a share that still applies but whose publication has an unresolved uncertain finding is
+  refused `publication_ineligible`, however early it was claimed, so the executor makes no call and sends no report;
+  after the lease an observation finds nothing made, the effect is pending after the backoff, and its claim waits while
+  the finding stands. A call already under way when the finding is recorded may land: it is recorded as it happened,
+  serving leaves the publication out, `ineligiblePublications` lists it, and the steward's `ineligible` ending writes
+  the unshares that remove it; a later intact finding reopens and recreates nothing. UC7, UC8. Standing: see the final
+  authorization below, which replaced 008F.4's in-lease rule.
+- **Removal-duty ordering.** `REMOVAL.carried` and 0012's `coord_effects_reissue_matches` no longer compare creation
+  times (a second holds many events). An unshare is carried when a `removal_reissue` names it, when a later ending (a
+  publication of a greater `closed_gen`) wrote an unshare of the same verification, or when another unshare of it is
+  outstanding (pending, claimed, unknown, or blocked with attempts left: the database counts the first three), in any
+  order. A done unshare counts only as its own reissue or a later ending's. Each snapshot has at most one open removal,
+  the head of the latest ending's chain; a reissue is refused (`removal_outstanding`) while any other unshare of the
+  snapshot is unresolved, so it never runs beside an unobserved one, and competing reissues give one. RM10-RM14; RM6
+  now forces the carried check by its new text.
+- **Clock boundary.** No code change; CK6-CK10 pin the M1 diagnostic: two seconds stay `coord_inconsistent`, a commit
+  at the boundary is applied (and replayed from its event after a lost answer), the guard's text reads only its own
+  clock and credential expiry is never read early, a failed store call stays `outcome_unknown`, and a committed change
+  stays `coord_inconsistent`, never a refusal, even when the store misreports its row counts.
+
+Final authorization (009B, 2026-12-19):
+
+- **Standing before every new share call.** `shareOrder` reads the claim's own wait, `ELIGIBLE` from coord-effects.js
+  (standing and integrity), in place of `integrityClear` alone. A share claimed while eligible makes no provider call
+  once a sealed consenter is restricted, suspended or permanently revoked: refused `publication_ineligible`, nothing
+  written, no report, an observation after the lease, then it waits at its claim. A publication ended by a consent
+  withdrawal or a termination, and a domain that no longer allows it (wording, exposure, consent requirement), still
+  answer `inapplicable` (terminal) and outrank the wait. A standing change ends no publication; a waiting share runs
+  if eligibility returns while the publication is live; a revocation waits for the steward's `ineligible` ending. A
+  call already under way may land, is recorded as observed, and is removed by that ending; restoration afterwards
+  reopens and recreates nothing. The read narrows the race and cannot remove it. Tests: SH12's in-lease segment
+  rewritten to the new rule (coord-shares.test.js); SH14 (restriction, suspension, revocation), SH15 (calls under way,
+  a lost answer, restoration after the ending), SH16 (an ending or the domain outranks the wait); UC10 (integrity and
+  standing both clear before a call).
+- **Pilot prerequisite (009A finding L8).** Before any private pilot: executor credential custody; steward and executor
+  credentials held separately; a credential-holder inventory; revocation and incident procedures (another steward
+  revokes at once the executors of a restricted, suspended or revoked steward); removal verification independent of
+  the reporting executor. An executor's report or observation of a removal does not by itself prove the provider
+  removed the access (COORD §15).
+- **Verification.** Relay 798/798 (794 + SH14-SH16, UC10); reverse trigger order 798/798; Mother Python 243; schema 12;
+  0001-0011 byte-identical to `65db793`, 0012 unchanged by this pass; fresh migrations 0001-0012, three lifecycles,
+  largest transaction 13 statements (cap 16). SH12, SH14 and UC10 fail against the integrity-only `shareOrder`. Scratch
+  mutants: removing the eligibility read (SH12, SH14, UC7, UC10), ignoring the `inapplicable` precedence (SH16, UC9)
+  and reading standing alone (UC7, UC10) are killed; extending the refusal to unshares is equivalent (`ELIGIBLE` is 1
+  for every non-share). Evidence class: node:sqlite and synthetic providers only. No Worker bundle was built (esbuild
+  unavailable offline); the static import closure from `index.js` (15 modules) reaches no COORD operation library.
+
 ## Limits
 
 Every number lives in `public/_worker.js/config.js`. Rate-limit windows are fixed hours (`rl:<key>`). A request counts

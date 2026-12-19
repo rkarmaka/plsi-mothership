@@ -239,7 +239,7 @@ test('IG8 the freshness boundary: a new publication counts a verification observ
   assert.equal(d1.dump(), before);
 });
 
-test('IG9 known uncertainty is never ignored: after an intact observation a transient failure records nothing and a new publication still counts it; an uncertain finding refuses one within 24 hours (integrity_uncertain) and ends, hides or invalidates nothing; a later intact finding resolves it; a stale finding never clears a newer doubt; loss still invalidates; an artifact-free publication is unaffected', async () => {
+test('IG9 known uncertainty is never ignored: after an intact observation a transient failure records nothing and a new publication still counts it; an uncertain finding refuses one within 24 hours (integrity_uncertain), ends or invalidates nothing, and (009B) is no longer served; a later intact finding resolves it; a stale finding never clears a newer doubt; loss still invalidates; an artifact-free publication is unaffected', async () => {
   const d1 = await pubWorld();
   const kv = new FakeKV();
   const s = await accepted(d1, { n: 1 });
@@ -261,12 +261,13 @@ test('IG9 known uncertainty is never ignored: after an intact observation a tran
   assert.deepEqual(recheckRows(d1, ht).map((r) => [r.n, r.outcome, r.reason, r.snapshot_ref, r.snapshot_sha256]),
     [[1, 'uncertain', 'content_unreadable', null, null]]);
   await unchanged(d1, () => publishP(d1, t), refused('integrity_uncertain'));
-  // On the live publication's verification: it stays live and served; no generation, effect or invalidation.
+  // On the live publication's verification: it stays live, with no generation, effect or invalidation, but (009B,
+  // decided 2026-12-18, reversing 008F.4 §13.3) it is no longer served while the finding is unresolved.
   const [generations, effects] = [generationOf(d1), count(d1, 'coord_effects')];
   await applied(doubtX(d1, d1.x.V, h, { reason: 'protection_unconfirmed' }));
   assert.deepEqual([publicationOf(d1, l).ended_at, verification(d1, h).invalidated_at, generationOf(d1),
     count(d1, 'coord_effects')], [null, null, generations, effects]);
-  assert.deepEqual((await served(d1, kv)).external.publications.map((e) => e.publication_id), [l]);
+  assert.deepEqual((await served(d1, kv)).external.publications.map((e) => e.publication_id), []);
   // Stale findings (built before the doubt landed): refused; a late intact read never clears it.
   await unchanged(d1, () => recheckX(d1, d1.x.V, ht, { rev: 0 }), refused('state_changed'));
   await unchanged(d1, () => doubtX(d1, d1.x.V, ht, { rev: 0 }), refused('state_changed'));

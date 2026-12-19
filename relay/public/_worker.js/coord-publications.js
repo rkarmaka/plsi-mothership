@@ -25,9 +25,10 @@
 //   publication it names (F13): withdrawn, or restore (the restore runbook, Phase A §8.4), or (decided 2026-12-18)
 //   ineligible: the corrective ending of a live publication no longer currently eligible by standing, accepted only
 //   while one of its sealed consenters is suspended, revoked or restricted in the kind (coord-eligibility.js
-//   goodStanding; migration 0011 checks it again). A standing change itself ends nothing and fans out to nothing: the
-//   record stays live while serving, the projection and its shares leave it out, and this ending, one publication per
-//   call, removes what was already shared. It is the terminal path when a consenter is revoked. Nothing restores it: a
+//   goodStanding; migration 0011 checks it again), or (009B, decided 2026-12-18) while a verification it sealed has an
+//   unresolved uncertain finding (integrityClear; migration 0012 checks it again). A standing change itself ends
+//   nothing and fans out to nothing: the record stays live while serving, the projection and its shares leave it out,
+//   and this ending, one publication per call, removes what was already shared. It is the terminal path when a consenter is revoked. Nothing restores it: a
 //   lifted restriction or a reinstatement leaves it ended; a new request is a new record. A stale withdrawal of an
 //   ended publication is publication_ended and writes nothing; it never ends a replacement, which has another id.
 // - ending(): the statements every other ending shares (coord-consent.js, coord-snapshots.js): the generation, the
@@ -44,9 +45,9 @@ import { exactly } from './coord-fields.js';
 import { idList, isId, newId } from './coord-ids.js';
 import { domainFor } from './coord-domains.js';
 import { publicationOutbox } from './coord-effects.js';
-import { LATEST_ACCEPTED, counted, goodStanding, moderationRevision, participants, sameSet,
+import { LATEST_ACCEPTED, counted, doubted, goodStanding, integrityClear, moderationRevision, participants, sameSet,
   versionOf } from './coord-eligibility.js';
-import { doubted, observedAt } from './coord-rechecks.js';
+import { observedAt } from './coord-rechecks.js';
 import { actorCheck } from './research-auth.js';
 
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
@@ -137,7 +138,9 @@ const consentsHeld = (domain) => {
 // decision, or not the version's acceptance); version_superseded (a later version is accepted); publication_exists (the
 // version has a live publication); integrity_lost (a verification the acceptance bound is invalidated: a new version is
 // needed); state_changed (revision, consents, verifications or the subject's live publication not as named);
-// consent_missing; integrity_uncertain (a verification whose latest finding is uncertain: recheck it intact first);
+// consent_missing; consent_required (009B: the domain requires nobody's consent of this version, so a publication
+// would seal none; defineDomain refuses such a publishing domain, and migration 0012 refuses such a publication);
+// integrity_uncertain (a verification whose latest finding is uncertain: recheck it intact first);
 // integrity_stale (a verification not observed intact within COORD.publication.fresh: recheck first); id_collision.
 // External on success: {ok, replay, kind, publication_id, version_id, superseded}.
 export async function requestPublication(binding, domains, cred, input) {
@@ -185,6 +188,7 @@ export async function requestPublication(binding, domains, cred, input) {
         + `AND ${sameSet('@artifacts', BOUND)} AND ${LIVE_OF_SUBJECT} IS @supersedes` },
       { error: 'consent_missing', sql: `NOT EXISTS (SELECT 1 FROM (${participants(domain)}) AS need `
         + `WHERE NOT EXISTS (SELECT 1 FROM (${counted(domain)}) AS given WHERE given.rid = need.rid))` },
+      { error: 'consent_required', sql: `EXISTS (SELECT 1 FROM (${participants(domain)}) AS anyone)` },
       { error: 'integrity_uncertain', sql: `NOT EXISTS (SELECT 1 FROM (${BOUND}) AS b `
         + `JOIN coord_artifact_verifications AS uh ON uh.id = b.id WHERE ${doubted('uh')})` },
       { error: 'integrity_stale', sql: `NOT EXISTS (SELECT 1 FROM (${BOUND}) AS b JOIN coord_artifact_verifications `
@@ -213,7 +217,8 @@ export async function requestPublication(binding, domains, cred, input) {
         + 'AND l.id = ev.publication_id AND l.kind = ev.kind AND l.project_id = @project_id '
         + 'AND l.version_id = @version_id AND l.subject_id = lv.subject_id AND l.decision_id = @decision_id '
         + 'AND l.exposure = @exposure AND l.requested_by = @actor_rid AND l.grant_id = @grant_id AND l.rev = @rev '
-        + 'AND l.consents = @consent_count AND l.artifacts = @artifact_count AND l.opened_at = ev.at '
+        + 'AND l.consents = @consent_count AND l.consents >= 1 AND l.artifacts = @artifact_count '
+        + 'AND l.opened_at = ev.at '
         + `AND l.opened_gen = ${GENERATION_OF_EVENT} AND l.ended_at IS NULL)`,
       `(SELECT count(*) FROM coord_publication_evidence AS x, ${CURRENT} AND x.request_event = ev.id) `
         + '= @consent_count + @artifact_count',
@@ -232,8 +237,8 @@ export async function requestPublication(binding, domains, cred, input) {
 // publication's project; reason 'withdrawn', 'restore' or 'ineligible'. Before any store call: bad_request,
 // kind_unsupported. Then the runner's refusals, then, in order: not_steward (also when there is no such publication in
 // the kind, and on a replay); publication_ended (already ended: the first ending stands); publication_eligible
-// ('ineligible' while every sealed consenter is in good standing). External on success: {ok, replay, kind,
-// publication_id, reason}.
+// ('ineligible' while every sealed consenter is in good standing and no sealed verification is doubted). External on
+// success: {ok, replay, kind, publication_id, reason}.
 export async function withdrawPublication(binding, domains, cred, input) {
   if (!exactly(input, FIELDS.withdraw) || typeof input.kind !== 'string' || !KIND.test(input.kind)
     || !isId('l', input.publication_id) || !isId('g', input.grant_id) || !REASONS.includes(input.reason)
@@ -251,13 +256,14 @@ export async function withdrawPublication(binding, domains, cred, input) {
     event: { publication_id: 'l.id', grant_id: 'a.grant_id', role: 'a.role' },
     checks: [{ error: 'not_steward', sql: 'a.grant_id IS NOT NULL', replay: true },
       { error: 'publication_ended', sql: 'l.ended_at IS NULL' },
-      { error: 'publication_eligible', sql: `(@reason <> 'ineligible' OR NOT ${goodStanding('l')})` }, ...box.checks],
+      { error: 'publication_eligible', sql: `(@reason <> 'ineligible' OR NOT ${goodStanding('l')} `
+        + `OR NOT ${integrityClear('l')})` }, ...box.checks],
     effects: [generation(null), end('ev.publication_id', '@reason'), box.effect],
     // Before commit: exactly that publication ended by this event, for the reason, at its generation, with its outbox;
-    // an 'ineligible' one with a sealed consenter not in good standing.
+    // an 'ineligible' one with a sealed consenter not in good standing or a sealed verification doubted.
     post: [...ended('ev.publication_id', '@reason', 1),
       `EXISTS (SELECT 1 FROM coord_publications AS e, ${CURRENT} AND e.id = @publication_id AND e.end_event = ev.id `
-        + `AND (@reason <> 'ineligible' OR NOT ${goodStanding('e')}))`,
+        + `AND (@reason <> 'ineligible' OR NOT ${goodStanding('e')} OR NOT ${integrityClear('e')}))`,
       ...box.post],
   });
   return answered(result, result.ok ? { replay: result.outcome === 'replayed', kind: result.event.kind,

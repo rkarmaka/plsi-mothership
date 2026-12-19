@@ -4,16 +4,20 @@
 // and unknown outcomes resolved by observation first (SH4, SH5); partial permission changes (SH6); stale sharing after a
 // withdrawal (SH7); stale unsharing after a replacement publication (SH8); external completion after the authorization
 // ended, and drift (SH9); one target, one operation in flight, at the runner and in the database (SH10); every snapshot
-// of a 25-artifact publication (SH11). No real Drive call: every provider behaviour here is an assumption (P8).
+// of a 25-artifact publication (SH11); current eligibility by standing at the claim, at serving and before the call
+// (SH12-SH16: since the 009B final authorization, 2026-12-19, a claim or a lease never overrides it). No real Drive
+// call: every provider behaviour here is an assumption (P8).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as states from './coord-states.js';
-import { A, B, C, DOMAINS, K, applied, count, get, nonce, refused, rows, unchanged, withdrawC } from './coord-synthetic.js';
+import { A, B, C, DOMAINS, K, PUB, applied, count, cred, get, nonce, refused, rows, unchanged, withdrawC }
+  from './coord-synthetic.js';
 import { claimX, effectOf, observeX, outcome, refusedBy, reportX, without, xcred } from './coord-execution-synthetic.js';
 import { PUB_TEXT, accepted, effectsOf, generationOf, observeShare, publicationOf, publishP, pubWorld, runShare, runSync,
   served, sharedScene, syncOf, withdrawP }
   from './coord-publication-synthetic.js';
 import { FakeShares, shareAdapter } from './fake-shares.js';
+import { defineDomain, registry } from '../public/_worker.js/coord-domains.js';
 import { consentC } from './coord-synthetic.js';
 
 // A published syn_pub version with n artifacts, its share effects and a permission model holding their snapshots.
@@ -280,7 +284,7 @@ const ATTEMPT_OTHERS = ['coord_effect_attempts_insert_fresh', 'coord_effect_atte
   'coord_effect_attempts_scope'];
 const EFFECT_OTHERS = ['coord_effects_transition', 'coord_effects_fixed'];
 
-test('SH12 a share waits while its publication is ineligible by standing: its claim is refused writing nothing, the database refuses its attempt alone, a done share does not reopen; once eligible again while live it runs; a standing change during its lease lets it land, and the corrective ending removes it', async () => {
+test('SH12 a share waits while its publication is ineligible by standing: its claim is refused writing nothing, the database refuses its attempt alone, a done share does not reopen; once eligible again while live it runs; a standing change during its lease stops it before the provider call, and the corrective ending cancels it and removes the rest', async () => {
   const { d1, l, shares, ad, fx } = await published(3);
   await runShare(d1, ad, fx[0].id);
   for (const [why, apply, undo] of [['restricted', () => states.restrict(d1, B, K.pub), () => states.lift(d1, B, K.pub)],
@@ -304,19 +308,26 @@ test('SH12 a share waits while its publication is ineligible by standing: its cl
   }
   // Eligible again while live: the waiting share runs (its own authorization; nothing removed is recreated).
   assert.equal((await runShare(d1, ad, fx[1].id)).report.outcome, 'succeeded');
-  // A standing change during a claimed share's lease: the pre-call read still answers applicable (only the domain and
-  // the publication's end stop it there), and the share lands, as if it had completed just before.
+  // A standing change during a claimed share's lease (009B final authorization, 2026-12-19, superseding 008F.4's rule
+  // here): the lease is no authority; the pre-call read refuses (publication_ineligible), writing nothing, so the
+  // executor makes no provider call and sends no report.
   const c = await applied(claimX(d1, d1.x.W, fx[2].id, 0, { kind: K.pub }));
   states.restrict(d1, B, K.pub);
   const { shareOrder } = await import('../public/_worker.js/coord-shares.js');
+  const [before, creates] = [[d1.dump(), shares.log.length], shares.calls('create')];
   const order = await shareOrder(d1, DOMAINS, await xcred(d1.x.W), { kind: K.pub, effect_id: fx[2].id,
     attempt_id: c.attempt.attempt_id });
-  assert.equal(order.external.applicable, true);
-  const did = ad.share(order.external);
-  await applied(reportX(d1, d1.x.W, fx[2].id, c.attempt.attempt_id, did.outcome, { kind: K.pub, ref: did.ref }));
-  assert.deepEqual(fx.map((f) => shares.exposed(f.locator)), [1, 1, 1]);
-  // The corrective ending writes an unshare for each shared snapshot; they remove all of it.
+  assert.deepEqual(order.external, { ok: false, error: 'publication_ineligible' });
+  assert.deepEqual([d1.dump(), shares.log.length], before);
+  assert.deepEqual(fx.map((f) => shares.exposed(f.locator)), [1, 1, 0]);
+  // The corrective ending writes an unshare for each snapshot. The stopped share is observed absent once its lease has
+  // ended and is cancelled at its next claim (its publication ended); the unshares remove every public permission.
   const ev = (await withdrawP(d1, l, { reason: 'ineligible' })).internal.event.id;
+  d1.control.now = c.attempt.expires_at;
+  await applied(observeShare(d1, ad, fx[2].id, 'claimed'));
+  d1.control.now = effectOf(d1, fx[2].id).not_before;
+  assert.equal((await runShare(d1, ad, fx[2].id)).claim.state, 'cancelled');
+  assert.equal(shares.calls('create'), creates, 'the stopped share never reached the provider');
   for (const u of effectsOf(d1, "type = 'snapshot_unshare' AND create_event = ?1", ev)) {
     assert.equal((await runShare(d1, ad, u.id)).report.outcome, 'succeeded');
   }
@@ -366,4 +377,123 @@ test('SH13 a published, shared snapshot whose publication becomes ineligible wit
   assert.deepEqual(a.fx.map((f) => a.shares.exposed(f.locator)), [0, 0]);
   await unchanged(d1, () => withdrawP(d1, a.l, { reason: 'ineligible' }), refused('publication_ended'));
   assert.ok(A);
+});
+
+// 009B final authorization (2026-12-19): current eligibility applies to every new provider call. A claim or an
+// unexpired lease never overrides a later loss of eligibility: the pre-call read applies the claim's own wait
+// (coord-effects.js ELIGIBLE: standing and integrity), after the publication's end and the domain, which stay terminal.
+const preCall = async (d1, f, a, domains = DOMAINS) => (await import('../public/_worker.js/coord-shares.js'))
+  .shareOrder(d1, domains, await xcred(d1.x.W), { kind: K.pub, effect_id: f, attempt_id: a });
+
+test('SH14 a share claimed while eligible makes no provider call once a sealed consenter is restricted, suspended or permanently revoked: its pre-call read refuses (publication_ineligible) writing nothing; the lease is reconciled as before and the share waits at its claim; the standing change ends no publication; restored while live it runs under its own authorization, creating nothing; revoked, the corrective ending cancels it', async () => {
+  for (const [why, apply, undo] of [
+    ['restricted', (d1) => states.restrict(d1, B, K.pub), (d1) => states.lift(d1, B, K.pub)],
+    ['suspended', (d1) => states.suspend(d1, B), (d1) => states.reinstate(d1, B)],
+    ['revoked', (d1) => states.revoke(d1, B), null]]) {
+    const { d1, l, shares, ad, fx: [f] } = await published();
+    const c = await applied(claimX(d1, d1.x.W, f.id, 0, { kind: K.pub }));
+    const a = c.attempt.attempt_id;
+    apply(d1);
+    const calls = shares.log.length;
+    await unchanged(d1, () => preCall(d1, f.id, a), refused('publication_ineligible'), undefined, why);
+    assert.equal(shares.log.length, calls, `${why}: no provider call`);
+    assert.deepEqual([effectOf(d1, f.id).state, publicationOf(d1, l).ended_at], ['claimed', null], why);
+    // Lease reconciliation as before: neither an observation nor a second claim while the lease lasts; afterwards an
+    // observation finds nothing made (pending after the backoff) and the claim waits while the standing holds.
+    await unchanged(d1, () => observeShare(d1, ad, f.id, 'claimed'), refused('lease_active'), undefined, why);
+    await unchanged(d1, () => claimX(d1, d1.x.W, f.id, 1, { kind: K.pub }), refused('state_changed'), undefined, why);
+    d1.control.now = c.attempt.expires_at;
+    await applied(observeShare(d1, ad, f.id, 'claimed'));
+    const e = effectOf(d1, f.id);
+    assert.deepEqual([e.state, get(d1, 'SELECT outcome FROM coord_effect_attempts WHERE id = ?1', a).outcome],
+      ['pending', 'lapsed'], why);
+    d1.control.now = e.not_before;
+    await unchanged(d1, () => claimX(d1, d1.x.W, f.id, 1, { kind: K.pub }), refused('publication_ineligible'),
+      undefined, why);
+    const effects = count(d1, 'coord_effects');
+    if (undo) {
+      undo(d1);
+      assert.equal((await runShare(d1, ad, f.id)).report.outcome, 'succeeded', why);
+      assert.deepEqual([shares.exposed(f.locator), shares.calls('create'), count(d1, 'coord_effects')], [1, 1, effects],
+        why);
+      continue;
+    }
+    // Permanent: no restoration; the terminal path is the steward's corrective ending, which cancels the waiting share.
+    await applied(withdrawP(d1, l, { reason: 'ineligible' }));
+    assert.equal((await runShare(d1, ad, f.id)).claim.state, 'cancelled', why);
+    for (const u of effectsOf(d1, "type = 'snapshot_unshare' AND create_event = ?1", publicationOf(d1, l).end_event)) {
+      assert.equal((await runShare(d1, ad, u.id)).report.outcome, 'succeeded', why);
+    }
+    assert.deepEqual([shares.calls('create'), shares.exposed(f.locator), publicationOf(d1, l).end_reason],
+      [0, 0, 'ineligible'], why);
+  }
+});
+
+test('SH15 share calls already under way when a sealed consenter is restricted complete and are recorded as they happened, a lost answer still resolved by observation first; the publication is left out of serving and listed for its steward; the corrective ending\'s unshares remove the access; lifting the restriction then reopens no ended publication and recreates no removed permission', async () => {
+  const d1 = await pubWorld();
+  const { l, fx, shares, ad, kv } = await sharedScene(d1, { n: 3 });
+  const c1 = await applied(claimX(d1, d1.x.W, fx[1].id, 0, { kind: K.pub }));
+  const c2 = await applied(claimX(d1, d1.x.W, fx[2].id, 0, { kind: K.pub }));
+  const o1 = await preCall(d1, fx[1].id, c1.attempt.attempt_id);
+  const o2 = await preCall(d1, fx[2].id, c2.attempt.attempt_id);
+  assert.deepEqual([o1.external.applicable, o2.external.applicable], [true, true], 'both calls begin while eligible');
+  const did = ad.share(o1.external);
+  shares.fault('late');
+  assert.deepEqual(ad.share(o2.external), { outcome: 'unknown' }, 'in flight, its answer lost');
+  states.restrict(d1, B, K.pub);
+  shares.land();
+  await applied(reportX(d1, d1.x.W, fx[1].id, c1.attempt.attempt_id, did.outcome, { kind: K.pub, ref: did.ref }));
+  await applied(reportX(d1, d1.x.W, fx[2].id, c2.attempt.attempt_id, 'unknown', { kind: K.pub }));
+  await unchanged(d1, () => claimX(d1, d1.x.W, fx[2].id, 1, { kind: K.pub }), refused('state_changed'));
+  await applied(observeShare(d1, ad, fx[2].id, 'unknown'));
+  assert.deepEqual(fx.map((f) => [effectOf(d1, f.id).state, shares.exposed(f.locator)]),
+    [['done', 1], ['done', 1], ['done', 1]], 'recorded as they happened');
+  assert.equal((await served(d1, kv)).external.publications.length, 0);
+  const { ineligiblePublications } = await import('../public/_worker.js/coord-publication-reads.js');
+  const listed = (await ineligiblePublications(d1, DOMAINS, await cred(A), { kind: K.pub, grant_id: d1.grants.pub,
+    after: null })).external.publications;
+  assert.deepEqual(listed.map((x) => [x.publication_id, x.reasons, x.end_reason]), [[l, ['standing'], 'ineligible']]);
+  await applied(withdrawP(d1, l, { reason: 'ineligible' }));
+  const ended = publicationOf(d1, l);
+  for (const u of effectsOf(d1, "type = 'snapshot_unshare' AND create_event = ?1", ended.end_event)) {
+    assert.equal((await runShare(d1, ad, u.id)).report.outcome, 'succeeded');
+  }
+  assert.deepEqual(fx.map((f) => shares.exposed(f.locator)), [0, 0, 0]);
+  // Restoration restores nothing: the ending stands, nothing is written or shared, no done share reopens.
+  const [effects, creates] = [count(d1, 'coord_effects'), shares.calls('create')];
+  states.lift(d1, B, K.pub);
+  assert.deepEqual(publicationOf(d1, l), ended);
+  for (const f of fx) {
+    await unchanged(d1, () => observeX(d1, d1.x.W, f.id, effectOf(d1, f.id).attempt, 'done', 'absent', { kind: K.pub }),
+      refused('observation_unsupported'));
+  }
+  assert.equal((await runSync(d1, kv, syncOf(d1, generationOf(d1)).id)).report.ok, true);
+  const after = (await served(d1, kv)).external;
+  assert.deepEqual([after.publications.length, after.complete, count(d1, 'coord_effects'), shares.calls('create'),
+    fx.map((f) => shares.exposed(f.locator))], [0, true, effects, creates, [0, 0, 0]]);
+});
+
+test('SH16 an ending or a domain change outranks the standing wait at the pre-call read: a claimed share whose consenter is restricted, its publication ended by a consent withdrawal or run under a deployment no longer accepting its wording or exposure, is answered inapplicable, a terminal failure, and never reaches the provider; a domain change ends no publication', async () => {
+  const t = await published();
+  const c = await applied(claimX(t.d1, t.d1.x.W, t.fx[0].id, 0, { kind: K.pub }));
+  await applied(withdrawC(t.d1, B, t.s.p, t.s.consents[0], { kind: K.pub }));
+  states.restrict(t.d1, B, K.pub);
+  const cases = [['consent withdrawn', t, c, DOMAINS]];
+  for (const [why, over] of [['wording', { agreements: ['syn_pub/1'] }], ['exposure', { publication: 'listing' }]]) {
+    const u = await published();
+    const cu = await applied(claimX(u.d1, u.d1.x.W, u.fx[0].id, 0, { kind: K.pub }));
+    states.restrict(u.d1, B, K.pub);
+    cases.push([why, u, cu, registry(defineDomain({ ...PUB, ...over }))]);
+  }
+  for (const [why, w, cw, domains] of cases) {
+    const [f, a] = [w.fx[0], cw.attempt.attempt_id];
+    const order = await preCall(w.d1, f.id, a, domains);
+    assert.deepEqual([order.external.ok, order.external.applicable], [true, false], why);
+    const did = w.ad.share(order.external);
+    assert.deepEqual(did, { outcome: 'failed', failure: 'inapplicable' }, why);
+    await applied(reportX(w.d1, w.d1.x.W, f.id, a, 'failed', { kind: K.pub, failure: 'inapplicable' }));
+    assert.deepEqual([effectOf(w.d1, f.id).state, w.shares.calls('create'), w.shares.exposed(f.locator)],
+      ['failed', 0, 0], why);
+    assert.equal(publicationOf(w.d1, w.l).ended_at === null, why !== 'consent withdrawn', why);
+  }
 });

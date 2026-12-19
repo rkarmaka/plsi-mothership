@@ -402,3 +402,22 @@ test('DM9 (008E.4) a requirement is the kernel\'s condition and refusal, in the 
     assert.doesNotMatch(held, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|PRAGMA|ATTACH)\b|[;?]|--/i);
   }
 });
+
+// (009B; decided 2026-12-18) A publishing domain names whose consent a publication needs; a domain that never publishes
+// may need none. Both ownership models keep their menus: a communal domain names its contributors, never an owner.
+test('DM10 a publishing domain needs a nonempty consent requirement; a nonpublishing one may have none; owner-led and communal publishing domains are definable', () => {
+  const base = { kind: 'syn_dm10', ownership: 'owner_led', create: ['any'], offer: ['owner'], remove: ['owner'],
+    author: ['owner', 'member'], attribution: 'participants', artifacts: 'referenced', reviews: 1, conflicts: [],
+    consent: [], agreements: [], after_rejection: 'allow', requires: [], records: [], publication: 'none', listing: [] };
+  assert.equal(defineDomain(base).consent.length, 0);
+  for (const publication of ['listing', 'listing_with_files']) {
+    assert.throws(() => defineDomain({ ...base, publication, listing: ['title'] }), TypeError, publication);
+  }
+  assert.ok(defineDomain({ ...base, publication: 'listing_with_files', listing: ['title'], consent: ['owner'],
+    agreements: ['syn_dm10/1'] }));
+  const communal = { ...base, ownership: 'communal', create: ['kind_steward'], offer: ['kind_steward'],
+    remove: ['kind_steward'], author: ['member'] };
+  assert.throws(() => defineDomain({ ...communal, publication: 'listing', listing: ['title'] }), TypeError);
+  assert.ok(defineDomain({ ...communal, publication: 'listing', listing: ['title'], consent: ['contributors'],
+    agreements: ['syn_dm10/1'] }));
+});

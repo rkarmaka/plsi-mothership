@@ -123,7 +123,7 @@ export async function claimEffect(binding, env, cred, input) {
       { error: 'state_changed', sql: "f.state = 'pending' AND f.attempts = @attempts AND NOT EXISTS (SELECT 1 "
         + 'FROM coord_effect_attempts AS o WHERE o.effect_id = f.id AND o.outcome IS NULL)' },
       { error: 'attempts_exhausted', sql: 'f.attempts < @max_attempts' },
-      { error: 'effect_not_due', sql: 'f.not_before <= clock.now' },
+      { error: 'effect_not_due', sql: 'f.not_before <= clock.now', lower: true },
       ...WAITS,
       { error: 'id_collision', sql: 'NOT EXISTS (SELECT 1 FROM coord_effect_attempts WHERE id = @attempt_id)' }],
     effects: [
@@ -272,7 +272,8 @@ export async function observeEffect(binding, cred, input) {
     checks: [FOUND,
       { error: 'attempt_stale', sql: 'f.attempt = @attempt_id AND a.id IS NOT NULL' },
       { error: 'state_changed', sql: 'f.state = @state' },
-      { error: 'lease_active', sql: "@state <> 'claimed' OR (a.outcome IS NULL AND a.expires_at <= clock.now)" },
+      { error: 'lease_active', sql: "@state <> 'claimed' OR (a.outcome IS NULL AND a.expires_at <= clock.now)",
+        lower: true },
       { error: 'observation_unsupported', sql: `(@state <> 'done' OR (f.type IN ${REOPENS} `
         + `AND @result IN ('absent', 'drift') AND ${REOPENABLE})) AND NOT (${EVIDENCED} AND @result = 'present')` },
       { error: 'attempts_exhausted', sql: "@state <> 'done' OR f.attempts < @max_attempts" }],
