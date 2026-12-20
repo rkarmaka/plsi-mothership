@@ -97,7 +97,7 @@ These are carried from §1 of the Consolidation 06 proposal, except where noted.
 | Errors | `{ok: false, error: "<snake_case>"}` in the WIRE §4 style. Error codes for the operations here are OPEN. No refusal echoes a secret, code, nonce or body |
 | Not configured | without the D1 binding, every COORD route answers 503 `coord_not_configured` |
 | Clock | the service clock, read inside the authoritative transaction, decides every expiry and window (codes, replay). Client clocks are never compared |
-| Idempotency | every protected change carries a request nonce, and the identical request is answered from its committed event, never applied twice (§10.1, D8). Natural keys (ADR-023) are still enforced, each by its own guard and database rule. No replay returns a credential: enrollment has the §9.4 recovery, and rotation's mechanism is OPEN (§9.4) |
+| Idempotency | every protected change carries a request nonce, and the identical request is answered from its committed event, never applied twice (§10.1, D8). Natural keys (ADR-023) are still enforced, each by its own guard and database rule. No replay returns a credential. A lost credential comes back only through the commit-reveal recovery of §9.4, within 900 seconds of the commit on the service clock: enrollment's (D3, 008C.2) and rotation's (L8, L9, L13, L16, 008D.3; `recoverRotation`, which writes nothing). The identical enrollment sent again after its commit is acknowledged with no credential and no research id; the identical rotation is refused `credential_outdated`, never acknowledged (L16). Remaining limits: both recoveries are local operation libraries on no route; there is no general credential recovery (§9.2, §9.3); where PLSI keeps the credential and the nonces is undecided (Task 007 D8, §9.2); a service clock set back inside the window is not noticed, and a database restore can bring back a superseded credential or an ended recovery (§9.4, §15) |
 | Logging | the relay logs no body, credential, code, nonce, email or IP address (the existing relay rule) |
 | Evidence | every claim about behaviour names its evidence: node:sqlite (local tests), local workerd, or deployed (Task 007 decision D6). Only node:sqlite is authorized now; there is no Miniflare dependency |
 
@@ -1601,7 +1601,7 @@ of its kind or of the project, named and recorded. Authorship, membership, owner
 | Operation | Caller | Input | Refusals (in order, after the runner's) | Answer | Stmts |
 |---|---|---|---|---|---|
 | `requestPublication(binding, domains, cred, input)` | a steward of the project or kind | `{kind, project_id, version_id, decision_id, grant_id, rev, consents, artifacts, supersedes, nonce}`; lists strictly ascending | before the store: `bad_request`, `kind_unsupported`, `publication_unsupported`; then `not_steward` (also on a replay), `project_not_found`, `version_not_found`, `not_accepted`, `version_superseded`, `publication_exists`, `integrity_lost`, `state_changed`, `consent_missing`, `integrity_uncertain`, `integrity_stale`, `id_collision` | `{ok, replay, kind, publication_id, version_id, superseded}` | 13 |
-| `withdrawPublication(binding, domains, cred, input)` | any steward of the project or kind | `{kind, publication_id, grant_id, reason, nonce}`; reason `withdrawn`, `restore` or `ineligible` (the corrective ending, below) | `bad_request`, `kind_unsupported`; `not_steward` (also when there is no such publication, and on a replay), `publication_ended`, `publication_eligible` (`ineligible` while every sealed consenter is in good standing) | `{ok, replay, kind, publication_id, reason}` | 9 |
+| `withdrawPublication(binding, domains, cred, input)` | any steward of the project or kind | `{kind, publication_id, grant_id, reason, nonce}`; reason `withdrawn`, `restore` or `ineligible` (the corrective ending, below) | `bad_request`, `kind_unsupported`; `not_steward` (also when there is no such publication, and on a replay), `publication_ended`, `publication_eligible` (`ineligible` while every sealed consenter is in good standing and no sealed verification's latest finding is `uncertain`) | `{ok, replay, kind, publication_id, reason}` | 9 |
 | `withdrawConsent` (§4.8, changed) | the consenter: active (restricted or not) or suspended | unchanged | `unauthorized`, `credential_outdated`, `identity_revoked`; `project_not_found`, `consent_not_found`, `id_collision` | adds `publication_id` (the one it ended, or null) | 11 |
 | `grantConsent` (§4.8, changed) | a required participant | unchanged | `already_decided` (revise or reject), `version_superseded` (undecided and not the head, or accepted and a later version accepted); the rest unchanged | unchanged | 5 |
 | `invalidateVerification` (§4.12, changed) | an executor holding `artifact_snapshot` | unchanged | adds `id_collision` | adds `publication_id` | 11 |
@@ -1692,9 +1692,10 @@ request counts it.
 | failed or unresolved | an effect `failed`, `unknown` or `blocked`, for a steward (§4.11) |
 
 A publication ends on exactly: `publication_withdraw` by any steward of the project (`withdrawn`, `restore` under the
-restore runbook, or `ineligible` while a sealed consenter is not in good standing); the withdrawal of one of its
-evidence consents (`consent_withdrawn`); the publication request of a later accepted version of its subject
-(`superseded`); an executor's invalidation of one of its evidence verifications (`integrity`).
+restore runbook, or `ineligible` while a sealed consenter is not in good standing or, since 0012, a sealed
+verification's latest finding is `uncertain`); the withdrawal of one of its evidence consents (`consent_withdrawn`);
+the publication request of a later accepted version of its subject (`superseded`); an executor's invalidation of one
+of its evidence verifications (`integrity`).
 
 **Supersession (decided 2026-12-18; final review).** Publication-specific: creating, reviewing, revising, rejecting or
 accepting a successor ends no publication and writes nothing for it; once a later version is accepted, an older one
@@ -1739,11 +1740,13 @@ PB15, PB16, SH12-SH16, PG14; for integrity UC1-UC10):
 | an accepted verification invalidated | ended (`integrity`) in the invalidation's batch | n/a (ended) | left out | as for a withdrawn consent | as for a withdrawn consent |
 
 **The corrective `ineligible` ending (decided 2026-12-18).** When a live publication is no longer eligible by standing
-without any ending, its snapshots stay readable through their public permissions, and serving alone cannot remove that.
-The bounded path: `withdrawPublication` with reason `ineligible`, by an identity under an effective steward grant
-covering the project, naming one exact live publication. It is accepted only while one of that publication's sealed
-consenters is suspended, revoked or restricted in the kind: the guard (`publication_eligible` otherwise), a
-post-condition and 0011's ending rule each check it, so it can never end an eligible publication. It ends that
+or by integrity without any ending, its snapshots stay readable through their public permissions, and serving alone
+cannot remove that. The bounded path: `withdrawPublication` with reason `ineligible`, by an identity under an effective
+steward grant covering the project, naming one exact live publication. It is accepted only while one of that
+publication's sealed consenters is suspended, revoked or restricted in the kind, or (009B, decided 2026-12-18) one of
+the verifications it sealed has an unresolved `uncertain` finding, its latest (`integrityClear`): the guard
+(`publication_eligible` otherwise), a post-condition and the database's ending rule (0011's, replaced by 0012's, which
+adds the integrity reason) each check it, so it can never end an eligible publication. It ends that
 publication through the ordinary ending path (the next generation, its sync and one unshare per evidence snapshot of a
 `listing_with_files` publication; 9 statements, at most 26 effects) and nothing else: it authorizes no publication,
 shares nothing, touches no other publication's snapshot (an unshare applies only while no live publication counts its
